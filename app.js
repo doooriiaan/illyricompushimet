@@ -1,0 +1,188 @@
+(() => {
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const currentYear = new Date().getFullYear();
+  try { localStorage.removeItem('illyricom-leave-v1'); localStorage.removeItem('illyricom-leave-v2'); } catch {}
+  let state = { users: [], requests: [], audit: [] };
+  let currentUser = null;
+  const portal = document.body.dataset.portal === 'worker' ? 'worker' : 'admin';
+  let currentUserId = '';
+  let page = 'dashboard';
+  let requestFilter = 'all';
+  let historyYear = 'all';
+  let calendarMonth = new Date().getMonth();
+  let calendarYear = currentYear;
+  let decisionRequestId = null;
+  let toastTimer;
+  const user = () => currentUser;
+  const isAdmin = () => user()?.role === 'admin';
+  const displayName = id => state.users.find(u => u.id === id)?.name || 'Përdorues i panjohur';
+  const initials = name => String(name || '?').trim().split(/\s+/).slice(0, 2).map(s => s[0]?.toUpperCase()).join('') || '?';
+  async function api(path, options = {}) {
+    const headers = { ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(options.headers || {}) };
+    const response = await fetch(path, { ...options, headers, cache: 'no-store' });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { location.href = `/?portal=${portal}`; throw new Error('Kyçu përsëri për të vazhduar.'); }
+    if (!response.ok) throw new Error(data.error || 'Veprimi nuk u krye.');
+    return data;
+  }
+  async function refresh() {
+    try {
+      const data = await api('/api/snapshot', { method: 'GET', headers: {} });
+      state = data; currentUser = data.user; currentUserId = currentUser.id; render();
+    } catch (err) { toast(err.message || 'Nuk u lidh me serverin.'); }
+  }
+  const toast = message => { const el = $('#toast'); el.textContent = message; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), message.length > 90 ? 6000 : 2700); };
+  const fmt = (date, opts = { day: 'numeric', month: 'long', year: 'numeric' }) => date ? new Intl.DateTimeFormat('en-US', opts).format(new Date(`${date.slice(0, 10)}T12:00:00`)) : '—';
+  const rangeLabel = r => r.start === r.end ? fmt(r.start) : `${fmt(r.start, { day: 'numeric', month: 'long' })} – ${fmt(r.end, { day: 'numeric', month: 'long', year: 'numeric' })}`;
+  const statusName = s => ({ pending: 'Në pritje', approved: 'Miratuar', declined: 'Refuzuar' }[s] || s);
+  const statusTag = s => `<span class="status ${esc(s)}">${statusName(s)}</span>`;
+  const auditSentence = e => ['shtoi punëtorin', 'ndryshoi emrin e punëtorit', 'çaktivizoi llogarinë', 'riaktivizoi llogarinë'].includes(e.action)
+    ? `${esc(e.action)} <b>${esc(e.target)}</b>`
+    : `${esc(e.action)} <b>${esc(e.target)}</b> për <b>${esc(displayName(e.userId))}</b>`;
+  const owned = () => state.requests.filter(r => r.userId === currentUserId);
+  const relevant = () => isAdmin() ? state.requests : owned();
+  const pendingCount = () => state.requests.filter(r => r.status === 'pending').length;
+  const attachmentLink = r => r.attachment
+    ? `<a class="tiny-action attachment-link" href="/api/attachments/${encodeURIComponent(r.attachment.id)}" title="${esc(r.attachment.name)}">↓ Dokumenti</a>`
+    : !isAdmin() && r.status === 'pending'
+      ? `<label class="tiny-action upload-action">＋ Bashkëngjit<input type="file" data-upload-to="${esc(r.id)}" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden></label>`
+      : '<span class="muted">—</span>';
+  const teamsSyncStatus = r => r.teamsTotal
+    ? `<span class="teams-sync ${r.teamsFailed ? 'needs-sync' : 'synced'}">${r.teamsSynced}/${r.teamsTotal}</span>${r.teamsFailed ? ` <button class="tiny-action" data-sync-teams="${esc(r.id)}">Riprovo</button>` : ''}`
+    : r.status === 'approved' && r.end >= ymd(new Date())
+      ? `<button class="tiny-action" data-sync-teams="${esc(r.id)}">Sinkronizo</button>`
+      : '<span class="muted">—</span>';
+  const navAdmin = [['dashboard', '◫', 'Përmbledhja'], ['inbox', '▤', 'Inboxi', pendingCount()], ['calendar', '▦', 'Kalendari'], ['history', '◷', 'Historiku'], ['activity', '↻', 'Ndryshimet'], ['team', '♧', 'Ekipi']];
+  const navWorker = [['dashboard', '◫', 'Përmbledhja'], ['mine', '▤', 'Pushimet e mia'], ['calendar', '▦', 'Kalendari'], ['history', '◷', 'Historiku']];
+  function renderNav() {
+    const items = isAdmin() ? navAdmin : navWorker;
+    if (!items.some(i => i[0] === page)) page = 'dashboard';
+    $('#navigation').innerHTML = items.map(([key, icon, label, count]) => `<button class="nav-item ${page === key ? 'active' : ''}" data-page="${key}"><span class="nav-icon">${icon}</span>${label}${count ? `<span class="nav-count">${count}</span>` : ''}</button>`).join('');
+    $$('#navigation .nav-item').forEach(b => b.addEventListener('click', () => { page = b.dataset.page; render(); }));
+  }
+  function userRow(id, sub = '') {
+    const name = displayName(id);
+    return `<div class="person"><span class="person-avatar">${esc(initials(name))}</span><span><span class="person-name">${esc(name)}</span>${sub ? `<span class="person-sub">${esc(sub)}</span>` : ''}</span></div>`;
+  }
+  function emptyState(title, copy) { return `<div class="empty-state"><div class="empty-icon">◷</div><b>${esc(title)}</b>${esc(copy)}</div>`; }
+  function requestTable(items, { decisions = false, compact = false } = {}) {
+    if (!items.length) return emptyState('Nuk ka kërkesa këtu', 'Kërkesat do të shfaqen këtu sapo të krijohen.');
+    return `<div class="table-scroll"><table class="data-table"><thead><tr>${isAdmin() ? '<th>PUNËTORI</th>' : ''}<th>PERIUDHA</th><th>LLOJI</th>${compact ? '' : '<th>DATA E KËRKESËS</th>'}<th>STATUSI</th><th>DOKUMENTI</th>${isAdmin() ? '<th>TEAMS</th>' : ''}${decisions ? '<th>VEPRIMET</th>' : ''}</tr></thead><tbody>${items.map(r => `<tr>${isAdmin() ? `<td>${userRow(r.userId)}</td>` : ''}<td>${esc(rangeLabel(r))}</td><td>${esc(r.type)}</td>${compact ? '' : `<td>${esc(fmt((r.createdAt || '').slice(0, 10)))}</td>`}<td>${statusTag(r.status)}${r.decidedBy ? `<span class="person-sub">nga ${esc(r.decidedBy)} · ${esc(fmt((r.decidedAt||'').slice(0,10)))}</span>` : ''}</td><td>${attachmentLink(r)}</td>${isAdmin() ? `<td>${teamsSyncStatus(r)}</td>` : ''}${decisions ? `<td>${r.status === 'pending' && r.userId !== currentUserId ? `<div class="row-actions"><button class="tiny-action approve" data-decision="approved" data-id="${esc(r.id)}">✓ Mirato</button><button class="tiny-action decline" data-decision="declined" data-id="${esc(r.id)}">× Refuzo</button></div>` : '<span class="muted">—</span>'}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  }
+  function activityMarkup(events, limit = 5) {
+    if (!events.length) return emptyState('Ende pa ndryshime', 'Veprimet mbi kërkesat do të regjistrohen këtu.');
+    return `<div class="activity-list">${events.slice(0, limit).map(e => `<div class="activity-item"><span class="activity-dot">${e.action === 'kërkoi' ? '＋' : e.action === 'miratoi' ? '✓' : e.action === 'refuzoi' ? '×' : '✎'}</span><div class="activity-copy"><b>${esc(e.actor)}</b> ${auditSentence(e)}${e.detail?`<div class="activity-time">${esc(e.detail)}</div>`:''}<div class="activity-time">${esc(fmt((e.at || '').slice(0, 10)))} · ${new Intl.DateTimeFormat('sq-XK', { hour: '2-digit', minute: '2-digit' }).format(new Date(e.at || Date.now()))}</div></div></div>`).join('')}</div>`;
+  }
+  function pageHeader(kicker, title, subtitle, action = '') { return `<div class="page-title-row"><div><div class="eyebrow">${kicker}</div><h1>${title}</h1><p class="page-subtitle">${subtitle}</p></div>${action}</div>`; }
+  function requestButton(label = 'Kërko pushim') { return `<button class="button button-gold" id="newRequest"><span style="font-size:16px">＋</span>${label}</button>`; }
+  function statCard(label, value, caption, icon, highlight = false) { return `<div class="stat-card ${highlight ? 'highlight' : ''}"><div class="stat-head">${label}<span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-caption">${caption}</div></div>`; }
+  function dashboard() {
+    const mine = owned(); const pending = mine.filter(r => r.status === 'pending').length;
+    const approved = mine.filter(r => r.status === 'approved');
+    if (isAdmin()) {
+      const all = state.requests;
+      const waiting = all.filter(r => r.status === 'pending');
+      const accepted = all.filter(r => r.status === 'approved' && r.start.startsWith(String(currentYear)));
+      return `${pageHeader('PANELI I ADMINISTRATORIT', 'Mirë se u ktheve, ' + esc(user().name), 'Përcille aktivitetin e ekipit dhe menaxho kërkesat për pushim.', requestButton())}
+        <div class="stats-grid">${statCard('KËRKESA NË PRITJE', waiting.length, 'Kërkojnë shqyrtim', '◷', true)}${statCard('KËRKESA TË MIRATUARA', all.filter(r => r.status === 'approved').length, 'Gjithsej në arkiv', '✓')}${statCard('KËRKESA TË REFUZUARA', all.filter(r => r.status === 'declined').length, 'Gjithsej në arkiv', '×')}${statCard('ANËTARËT E EKIPIT', state.users.filter(u => u.role === 'employee' && u.active).length, 'Punëtorë aktivë', '♧')}</div>
+        <div class="dashboard-grid"><section class="panel"><div class="panel-head"><div><div class="panel-title">Kërkesat e fundit</div><div class="panel-subtitle">${waiting.length} kërkesa presin përgjigje</div></div><button class="text-button" data-goto="inbox">Hap inboxin →</button></div>${requestTable([...waiting].sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,5), { decisions: true, compact: true })}</section><section class="panel"><div class="panel-head"><div><div class="panel-title">Aktiviteti i fundit</div><div class="panel-subtitle">Ndryshimet nga administratorët</div></div><button class="text-button" data-goto="activity">Shiko të gjitha →</button></div>${activityMarkup(state.audit, 5)}</section></div>
+        <section class="panel" style="margin-top:17px"><div class="panel-head"><div><div class="panel-title">Pushimet e ekipit këtë vit</div><div class="panel-subtitle">${accepted.length} kërkesa të miratuara në ${currentYear}</div></div><button class="text-button" data-goto="calendar">Hap kalendarin →</button></div>${requestTable(accepted.sort((a,b)=>a.start.localeCompare(b.start)).slice(0,5), { compact: true })}</section>`;
+    }
+    return `<div class="welcome-card"><div><div class="eyebrow">ILLYRICOM · PUSHIMET</div><div class="welcome-title">Përshëndetje, ${esc(user().name)} 👋</div><div class="welcome-copy">Pushimet dhe kërkesat e tua, të gjitha në një vend.</div></div><div class="welcome-actions">${requestButton('Kërko pushim')}</div></div>
+      <div class="stats-grid">${statCard('KËRKESA NË PRITJE', pending, 'Në shqyrtim nga adminët', '◷', true)}${statCard('TË MIRATUARA', approved.length, 'Në gjithë historikun', '✓')}${statCard('DITË TË MIRATUARA', approved.reduce((n,r)=>n+workingDays(r.start,r.end),0), 'Ditë pune, pa festa zyrtare', '▦')}${statCard('PUSHIME TË ARDHSHME', mine.filter(r=>r.status==='approved'&&r.start>=ymd(new Date())).length, 'Vetëm kërkesat e tua', '♧')}</div>
+      <div class="dashboard-grid"><section class="panel"><div class="panel-head"><div><div class="panel-title">Kërkesat e mia</div><div class="panel-subtitle">Statusi i kërkesave të tua</div></div><button class="text-button" data-goto="mine">Shiko të gjitha →</button></div>${requestTable([...mine].sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,5), { compact: true })}</section><section class="panel"><div class="panel-head"><div><div class="panel-title">Pushimet e mia të ardhshme</div><div class="panel-subtitle">Kërkesat e tua të miratuara</div></div><button class="text-button" data-goto="calendar">Kalendar →</button></div>${upcomingTeamMarkup()}</section></div>`;
+  }
+  function workingDays(start, end) { let count = 0; const d = new Date(`${start}T12:00:00`), last = new Date(`${end}T12:00:00`); while (d <= last) { if (d.getDay() !== 0 && d.getDay() !== 6) count++; d.setDate(d.getDate() + 1); } return count; }
+  function upcomingTeamMarkup() {
+    const rows = state.requests.filter(r => r.status === 'approved' && r.userId === currentUserId && r.end >= ymd(new Date())).sort((a,b)=>a.start.localeCompare(b.start)).slice(0,5);
+    return rows.length ? `<div class="activity-list">${rows.map(r=>`<div class="activity-item"><span class="activity-dot">▦</span><div class="activity-copy"><b>${esc(displayName(r.userId))}</b><div class="activity-time">${esc(rangeLabel(r))}</div></div>${statusTag(r.status)}</div>`).join('')}</div>` : emptyState('Pa pushime të afërta', 'Pushimet e tua të miratuara do të shfaqen këtu.');
+  }
+  function inbox() {
+    let rows = state.requests.filter(r => requestFilter === 'all' || r.status === requestFilter).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+    const f = requestFilter;
+    return `${pageHeader('MENAXHIMI I KËRKESAVE', 'Inboxi', 'Shqyrto dhe përgjigju kërkesave të pushimit të ekipit.')}
+      <section class="panel"><div class="filter-tabs">${[['all','Të gjitha'],['pending','Në pritje'],['approved','Miratuara'],['declined','Refuzuara']].map(([v,l])=>`<button class="filter-tab ${f===v?'active':''}" data-filter="${v}">${l}${v==='pending'?` (${pendingCount()})`:''}</button>`).join('')}</div>${requestTable(rows, { decisions: true })}</section>`;
+  }
+  function minePage() {
+    return `${pageHeader('KËRKESAT E TUA', 'Pushimet e mia', 'Shiko statusin e kërkesave të tua dhe dërgo kërkesë të re.', requestButton())}<section class="panel">${requestTable(owned().sort((a,b)=>b.createdAt.localeCompare(a.createdAt)), { decisions: false })}</section>`;
+  }
+  function historyPage() {
+    const items = relevant().filter(r => historyYear === 'all' || r.start.slice(0,4) === historyYear).sort((a,b)=>b.start.localeCompare(a.start));
+    const years = [...new Set(relevant().map(r=>r.start.slice(0,4)))].sort((a,b)=>b.localeCompare(a));
+    return `${pageHeader('ARKIVI I PUSHIMEVE', 'Historiku', 'Kërko në të dhënat e ruajtura nga vitet e mëparshme.')}
+      <section class="panel"><div class="panel-head"><div><div class="panel-title">Të gjitha pushimet</div><div class="panel-subtitle">${items.length} regjistrime · Të dhënat nuk fshihen automatikisht</div></div><div class="history-controls"><select class="year-select" id="historyYear"><option value="all">Të gjitha vitet</option>${years.map(y=>`<option ${historyYear===y?'selected':''}>${y}</option>`).join('')}</select><button class="button button-outline" id="exportCsv">↓ Eksporto CSV</button></div></div>${requestTable(items, { decisions: false })}</section>`;
+  }
+  function activityPage() {
+    return `${pageHeader('REGJISTRI I NDRYSHIMEVE', 'Aktiviteti i administratorëve', 'Shiko kush ndryshoi çfarë, kur ndodhi dhe cilit punëtor i përket.')}
+      <div class="notice">Çdo miratim, refuzim, kërkesë dhe ndryshim llogarie ruhet me emrin e përdoruesit dhe orën.</div><section class="panel"><div class="panel-head"><div><div class="panel-title">Regjistri i veprimeve</div><div class="panel-subtitle">${state.audit.length} ndryshime të regjistruara · sinkronizohen automatikisht</div></div></div><div class="feed-list">${state.audit.length ? state.audit.map(e=>`<div class="feed-row"><span class="feed-avatar">${esc(initials(e.actor))}</span><div class="feed-text"><b>${esc(e.actor)}</b> ${auditSentence(e)}${e.detail?`<div class="activity-time">${esc(e.detail)}</div>`:''}${e.requestId ? (()=>{ const r=state.requests.find(x=>x.id===e.requestId); return r?`<div class="activity-time">${esc(r.type)} · ${esc(rangeLabel(r))}</div>`:'' })() : ''}</div><div class="feed-meta">${esc(fmt((e.at||'').slice(0,10)))}<br>${new Intl.DateTimeFormat('sq-XK',{hour:'2-digit',minute:'2-digit'}).format(new Date(e.at||Date.now()))}</div></div>`).join('') : emptyState('Ende pa ndryshime','Veprimet e ekipit do të regjistrohen këtu.')}</div></section>`;
+  }
+  function teamPage() {
+    const employees = state.users.filter(u=>u.role==='employee');
+    const activeCount = employees.filter(e=>e.active).length;
+    return `${pageHeader('PËRDORUESIT', 'Ekipi', `${activeCount} aktivë · ${employees.length-activeCount} të çaktivizuar · shto llogari kur të nevojiten.`)}
+      <section class="panel"><div class="panel-head"><div><div class="panel-title">Shto punëtor</div><div class="panel-subtitle">Username krijohet nga emri; fjalëkalimi caktohet sipas radhës.</div></div></div><form id="addWorkerForm" class="employee-add"><label>Emri i plotë<input required name="name" placeholder="Emri i punëtorit" /></label><div class="password-rule">Fjalëkalimi fillestar: <code>illyricome11</code> e tutje</div><button class="button button-gold" type="submit">＋ Shto llogarinë</button><div class="form-error" id="teamError"></div></form></section>
+      <section class="panel" style="margin-top:15px"><div class="panel-head"><div><div class="panel-title">Punëtorët</div><div class="panel-subtitle">${employees.length} llogari · historiku ruhet edhe pas çaktivizimit</div></div></div>${employees.length ? `<div class="employee-admin-list">${employees.map(e=>e.active?`<form class="employee-row" data-user="${esc(e.id)}"><span class="person-avatar">${esc(initials(e.name))}</span><b class="person-name">${esc(e.name)}</b><code>${esc(e.username)}</code><input class="inline-input" aria-label="Ndrysho emrin" value="${esc(e.name)}" /><button class="tiny-action" type="submit">✓ Ruaj</button><button class="tiny-action decline" type="button" data-deactivate="${esc(e.id)}" data-name="${esc(e.name)}">Çaktivizo</button></form>`:`<div class="employee-row inactive-row"><span class="person-avatar">${esc(initials(e.name))}</span><b class="person-name">${esc(e.name)}</b><code>${esc(e.username)}</code><span class="status declined">Çaktivizuar</span><button class="tiny-action approve" type="button" data-reactivate="${esc(e.id)}" data-name="${esc(e.name)}">Rikthe llogarinë</button></div>`).join('')}</div>` : emptyState('Lista është bosh', 'Punëtorët do të shfaqen këtu.')}</section>`;
+  }
+  const monthNames = new Intl.DateTimeFormat('en-US',{month:'long'});
+  function calendarPage() {
+    const first = new Date(calendarYear, calendarMonth, 1); const offset = (first.getDay()+6)%7; const start = new Date(calendarYear, calendarMonth, 1-offset);
+    const dayNames = ['Hën','Mar','Mër','Enj','Pre','Sht','Die'];
+    let cells = dayNames.map(d=>`<div class="day-label">${d}</div>`).join('');
+    for(let i=0;i<42;i++){ const d=new Date(start); d.setDate(start.getDate()+i); const iso=ymd(d); const today=d.getMonth()===calendarMonth; const entries=state.requests.filter(r=>r.status==='approved'&&r.start<=iso&&r.end>=iso); cells+=`<div class="calendar-cell"><div class="calendar-date ${today?'':'outside'}">${d.getDate()}</div>${entries.slice(0,2).map(r=>`<div class="calendar-entry approved" title="${esc(displayName(r.userId))} · ${esc(r.type)} · Miratoi ${esc(r.decidedBy||'admin')} · ${esc(fmt((r.decidedAt||'').slice(0,10)))}">${esc(displayName(r.userId))}${isAdmin()&&r.decidedBy?` <span class="calendar-audit-marker">✓ ${esc(initials(r.decidedBy))}</span>`:''}</div>`).join('')}${entries.length>2?`<div class="calendar-entry">+${entries.length-2} të tjerë</div>`:''}</div>`; }
+    return `${pageHeader('PLANIFIKIMI I PUSHIMEVE','Kalendari',isAdmin()?'Pushimet e miratuara të ekipit.':'Pushimet e tua të miratuara.')}
+      <section class="panel calendar-panel"><div class="calendar-toolbar"><div class="month-nav"><button id="prevMonth" aria-label="Muaji paraprak">‹</button><strong>${esc(monthNames.format(first))} ${calendarYear}</strong><button id="nextMonth" aria-label="Muaji vijues">›</button></div><button class="button button-outline" id="todayMonth">Sot</button></div><div class="calendar-grid">${cells}</div><div class="activity-time" style="padding:12px 1px 0">Shfaqen vetëm kërkesat e miratuara.</div></section>`;
+  }
+  function renderPage() {
+    const map = { dashboard, inbox, mine: minePage, history: historyPage, activity: activityPage, team: teamPage, calendar: calendarPage };
+    const crumb = { dashboard:'Përmbledhja', inbox:'Inboxi', mine:'Pushimet e mia', history:'Historiku', activity:'Ndryshimet', team:'Ekipi', calendar:'Kalendari' };
+    $('#crumb').textContent = crumb[page] || 'Përmbledhja';
+    $('#page').innerHTML = (map[page] || dashboard)();
+    const openRequest = () => { $('#formError').textContent=''; const form=$('#requestForm'); form.reset(); const today=ymd(new Date()); form.elements.start.min=today; form.elements.end.min=today; $('#requestDialog').showModal(); };
+    $('#newRequest')?.addEventListener('click',openRequest);
+    $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>{page=b.dataset.goto;render();}));
+    $$('[data-filter]').forEach(b=>b.addEventListener('click',()=>{requestFilter=b.dataset.filter;render();}));
+    $$('[data-decision]').forEach(b=>b.addEventListener('click',()=>openDecision(b.dataset.id,b.dataset.decision)));
+    $$('[data-upload-to]').forEach(input=>input.addEventListener('change',async()=>{const file=input.files?.[0];if(!file)return;try{await uploadAttachment(input.dataset.uploadTo,file);await refresh();toast('Dokumenti u bashkëngjit.');}catch(err){toast(err.message);input.value='';}}));
+    $$('[data-sync-teams]').forEach(button=>button.addEventListener('click',async()=>{button.disabled=true;try{const result=await api(`/api/requests/${encodeURIComponent(button.dataset.syncTeams)}/teams-sync`,{method:'POST',body:'{}'});await refresh();const sync=result.teamsSync;if(!sync.configured)toast('Lidhja me Teams pret konfigurimin e Microsoft 365.');else if(sync.failed)toast(`Teams u sinkronizua në ${sync.synced}/${sync.total} kalendarë.`);else toast('Pushimi u sinkronizua në kalendarët e Teams.');}catch(err){button.disabled=false;toast(err.message);}}));
+    $('#historyYear')?.addEventListener('change',e=>{historyYear=e.target.value;render();});
+    $('#exportCsv')?.addEventListener('click',exportCsv);
+    $('#prevMonth')?.addEventListener('click',()=>shiftMonth(-1)); $('#nextMonth')?.addEventListener('click',()=>shiftMonth(1));
+    $('#todayMonth')?.addEventListener('click',()=>{calendarMonth=new Date().getMonth();calendarYear=new Date().getFullYear();render();});
+    $$('.employee-row').forEach(form=>form.addEventListener('submit',async e=>{e.preventDefault();const val=$('.inline-input',form).value.trim();if(!val){toast('Shkruaj emrin e punëtorit.');return;}try{await api(`/api/users/${encodeURIComponent(form.dataset.user)}`,{method:'PATCH',body:JSON.stringify({name:val})});await refresh();toast('Emri u ruajt dhe ndryshimi u regjistrua.');}catch(err){toast(err.message);}}));
+    $$('[data-deactivate]').forEach(button=>button.addEventListener('click',async()=>{const name=button.dataset.name;if(!confirm(`Çaktivizo llogarinë e ${name}? Qasja do të hiqet, por historiku i pushimeve do të ruhet.`))return;try{await api(`/api/users/${encodeURIComponent(button.dataset.deactivate)}/deactivate`,{method:'POST',body:'{}'});await refresh();toast(`Llogaria e ${name} u çaktivizua.`);}catch(err){toast(err.message);}}));
+    $$('[data-reactivate]').forEach(button=>button.addEventListener('click',async()=>{const name=button.dataset.name;try{await api(`/api/users/${encodeURIComponent(button.dataset.reactivate)}/restore`,{method:'POST',body:'{}'});await refresh();toast(`Llogaria e ${name} u rikthye.`);}catch(err){toast(err.message);}}));
+    $('#addWorkerForm')?.addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;$('#teamError').textContent='';try{const created=await api('/api/users',{method:'POST',body:JSON.stringify({name:f.elements.name.value})});f.reset();await refresh();toast(`Llogaria u krijua · username: ${created.username} · fjalëkalimi: ${created.password}`);}catch(err){$('#teamError').textContent=err.message;}});
+  }
+  async function uploadAttachment(requestId, file) {
+    if (file.size > 10 * 1024 * 1024) throw new Error('Skedari duhet të jetë deri në 10 MB.');
+    const payload = new FormData(); payload.append('file', file);
+    return api(`/api/requests/${encodeURIComponent(requestId)}/attachment`, { method: 'POST', body: payload });
+  }
+  function shiftMonth(step){calendarMonth+=step;if(calendarMonth<0){calendarMonth=11;calendarYear--}if(calendarMonth>11){calendarMonth=0;calendarYear++}render();}
+  function openDecision(id,status){const r=state.requests.find(x=>x.id===id);if(!r||r.status!=='pending')return;decisionRequestId=id;const accept=status==='approved';$('#decisionTitle').textContent=accept?'Mirato kërkesën':'Refuzo kërkesën';$('#decisionSummary').textContent=`${displayName(r.userId)} · ${rangeLabel(r)} · ${r.type}`;$('#decisionSubmit').textContent=accept?'Mirato pushimin':'Refuzo kërkesën';$('#decisionSubmit').dataset.status=status;$('#decisionForm').reset();$('#decisionDialog').showModal();}
+  function exportCsv(){const rows=relevant().sort((a,b)=>b.start.localeCompare(a.start));const head=isAdmin()?['Punëtori','Lloji','Fillimi','Mbarimi','Statusi','Kërkuar më','Vendosur nga','Shënimi']:['Lloji','Fillimi','Mbarimi','Statusi','Kërkuar më','Shënimi'];const lines=[head,...rows.map(r=>isAdmin()?[displayName(r.userId),r.type,r.start,r.end,statusName(r.status),(r.createdAt||'').slice(0,10),r.decidedBy||'',r.note||'']:[r.type,r.start,r.end,statusName(r.status),(r.createdAt||'').slice(0,10),r.note||''])].map(row=>row.map(v=>`"${String(v).replaceAll('"','""')}"`).join(','));const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`illyricom-pushimet-${historyYear==='all'?'historik':historyYear}.csv`;a.click();URL.revokeObjectURL(a.href);}
+  function render() {
+    const u=user(); if(!u)return;
+    $('#sidebarName').textContent=u.name; $('#sidebarRole').textContent=isAdmin()?'Administrator':'Punëtor'; $('#sidebarAvatar').textContent=initials(u.name); $('#topAvatar').textContent=initials(u.name);
+    $('#topName').textContent=u.name;
+    $('#bell').onclick=()=>{page=isAdmin()?'inbox':'mine';render();};
+    $('#logout').onclick=async()=>{try{await api('/api/logout',{method:'POST',body:'{}'});}finally{location.href='/'}};
+    $('#notificationDot').style.display=isAdmin()&&pendingCount()?'block':'none';
+    $('#todayLabel').textContent=new Intl.DateTimeFormat('en-US',{weekday:'short',day:'numeric',month:'long'}).format(new Date());
+    renderNav(); renderPage();
+  }
+  $('#requestForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;const start=f.elements.start.value,end=f.elements.end.value,error=$('#formError');error.textContent='';if(!start||!end||end<start){error.textContent='Zgjidh data të vlefshme; data e mbarimit duhet të jetë pas fillimit.';return;}if(start<ymd(new Date())){error.textContent='Data e fillimit nuk mund të jetë në të kaluarën.';return;}const file=f.elements.attachment?.files?.[0];if(file&&file.size>10*1024*1024){error.textContent='Dokumenti duhet të jetë deri në 10 MB.';return;}const submit=f.querySelector('[type="submit"]');submit.disabled=true;try{const created=await api('/api/requests',{method:'POST',body:JSON.stringify({start,end,type:f.elements.type.value,note:f.elements.note.value.trim()})});let attachmentError='';if(file){try{await uploadAttachment(created.id,file);}catch(err){attachmentError=err.message;}}$('#requestDialog').close();await refresh();toast(attachmentError?`Kërkesa u dërgua. Dokumenti nuk u ngarkua; mund ta provosh te Pushimet e mia. ${attachmentError}`:file?'Kërkesa dhe dokumenti u dërguan administratorëve.':'Kërkesa u dërgua administratorëve.');}catch(err){error.textContent=err.message;}finally{submit.disabled=false;}});
+  $('#decisionForm').addEventListener('submit',async e=>{e.preventDefault();if(!decisionRequestId)return;const status=$('#decisionSubmit').dataset.status;try{const result=await api(`/api/requests/${encodeURIComponent(decisionRequestId)}/decision`,{method:'POST',body:JSON.stringify({status,comment:e.currentTarget.elements.comment.value.trim()})});$('#decisionDialog').close();await refresh();if(status==='declined'){toast('Kërkesa u refuzua.');return;}const sync=result.teamsSync;if(!sync?.configured)toast('Pushimi u miratua. Lidhja me Teams pret konfigurimin e Microsoft 365.');else if(sync.failed)toast(`Pushimi u miratua; Teams u sinkronizua në ${sync.synced}/${sync.total} kalendarë. Mund të provosh përsëri.`);else toast('Pushimi u miratua dhe u dërgua në kalendarët e Teams.');}catch(err){toast(err.message);}});
+  $$('.close-dialog').forEach(b=>b.addEventListener('click',()=>b.closest('dialog').close()));
+  $('#todayLabel').textContent=new Intl.DateTimeFormat('en-US',{weekday:'short',day:'numeric',month:'long'}).format(new Date());
+  refresh();
+  setInterval(()=>{
+    if(document.visibilityState!=='visible')return;
+    const editing=$('dialog[open]')||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);
+    const before=JSON.stringify({users:state.users,requests:state.requests,audit:state.audit});
+    api('/api/snapshot',{method:'GET',headers:{}}).then(data=>{const next=JSON.stringify({users:data.users,requests:data.requests,audit:data.audit});if(next!==before&&!editing){state=data;currentUser=data.user;currentUserId=currentUser.id;render();}}).catch(()=>{});
+  },4000);
+})();

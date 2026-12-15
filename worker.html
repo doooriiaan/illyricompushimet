@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="sq">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#111111" />
+  <title>IllyriCom · Portali i punëtorit</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-portal="worker">
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#dashboard" aria-label="IllyriCom Pushimet">
+        <span class="brand-mark"><i></i><i></i><i></i></span>
+        <span class="brand-copy"><b>ILLYRICOM</b><small>MENAXHIMI I PUSHIMEVE</small></span>
+      </a>
+      <div class="workspace-label">PORTALI I PUNËTORIT</div>
+      <div class="workspace"><span class="workspace-icon">I</span><span><b>IllyriCom</b><small>Portali personal</small></span><span class="dots">···</span></div>
+      <div class="nav-label">MENUJA</div>
+      <nav id="navigation" aria-label="Menuja kryesore"></nav>
+      <div class="sidebar-bottom">
+        <div class="sync-indicator"><span></span><div><b>Sinkronizimi aktiv</b><small>Serveri i IllyriCom</small></div></div>
+        <div class="help-card"><span class="help-icon">?</span><div><b>Ndihmë</b><small>Pyetje rreth pushimeve?</small></div><span class="arrow">↗</span></div>
+      <div class="profile-mini"><div class="avatar" id="sidebarAvatar">D</div><div class="profile-names"><b id="sidebarName">Dorian</b><small id="sidebarRole">Punëtor</small></div></div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar"><div class="breadcrumbs"><span>IllyriCom</span><b>/</b><strong id="crumb">Përmbledhja</strong></div><div class="top-actions"><span class="today-pill"><span class="calendar-small">▦</span><span id="todayLabel"></span></span><button class="icon-button notification" id="bell" aria-label="Kërkesat e mia">♧<i id="notificationDot"></i></button><div class="top-avatar" id="topAvatar">D</div><span class="role-label" id="topName">Punëtor</span><button class="button button-light logout-button" id="logout">Dil</button></div></header>
+      <div class="page-wrap" id="page"></div>
+    </main>
+  </div>
+
+  <dialog id="requestDialog" class="modal">
+    <form id="requestForm">
+      <div class="modal-head"><div><span class="eyebrow">KËRKESË E RE</span><h2>Kërko pushim</h2></div><button type="button" class="icon-button close-dialog" aria-label="Mbyll">×</button></div>
+      <p class="muted">Plotëso periudhën dhe arsyen. Kërkesa u dërgohet administratorëve.</p>
+      <div class="form-grid"><label>Data e fillimit<input required type="date" name="start" /></label><label>Data e mbarimit<input required type="date" name="end" /></label></div>
+      <label>Lloji i pushimit<select name="type"><option>Pushim vjetor</option><option>Pushim mjekësor</option><option>Pushim personal</option><option>Tjetër</option></select></label>
+      <label>Arsyeja / shënimi<textarea name="note" rows="3" placeholder="Shkruaj një shënim (opsionale)"></textarea></label>
+      <label>Dokument mbështetës (opsional)<input type="file" name="attachment" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" /><span class="field-hint">PDF, JPG ose PNG · deri në 10 MB · dokumentin e sheh vetëm ti dhe adminët</span></label>
+      <div class="form-error" id="formError"></div>
+      <div class="modal-actions"><button type="button" class="button button-light close-dialog">Anulo</button><button type="submit" class="button button-gold">Dërgo kërkesën <span>→</span></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="decisionDialog" class="modal compact-modal">
+    <form id="decisionForm"><div class="modal-head"><div><span class="eyebrow">PËRGJIGJJA E ADMINIT</span><h2 id="decisionTitle">Mirato kërkesën</h2></div><button type="button" class="icon-button close-dialog" aria-label="Mbyll">×</button></div><p id="decisionSummary" class="muted"></p><label>Shënim (opsional)<textarea name="comment" rows="3" placeholder="Shto një koment për punëtorin"></textarea></label><div class="modal-actions"><button type="button" class="button button-light close-dialog">Anulo</button><button type="submit" class="button button-gold" id="decisionSubmit">Konfirmo</button></div></form>
+  </dialog>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>
