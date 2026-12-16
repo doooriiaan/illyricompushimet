@@ -255,7 +255,7 @@ async function setupAccounts(data) {
       const stamp = now();
       for (let i = 0; i < ADMINS.length; i++) {
         const [username, name] = ADMINS[i];
-        await client.query("INSERT INTO users(id,username,display_name,role,password_hash,created_at) VALUES($1,$2,$3,'admin',$4,$5)", [`a${i + 1}`, username, name, makeHash(passwords[username]), stamp]);
+        await client.query("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES($1,$2,$3,'admin',$4,TRUE,$5)", [`a${i + 1}`, username, name, makeHash(passwords[username]), stamp]);
       }
       for (const [id, username, name, i] of WORKERS.map((row, n) => [...row, n + 1])) {
         await client.query("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES($1,$2,$3,'employee',$4,TRUE,$5)", [id, username, name, makeHash(`${WORKER_PASSWORD_PREFIX}${i}`), stamp]);

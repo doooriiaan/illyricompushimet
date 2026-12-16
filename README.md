@@ -18,7 +18,7 @@ Në Windows mund ta nisësh edhe me `start.bat`. Serveri lokal ruan databazën t
 
 ## Llogaritë fillestare
 
-Adminët: `arditi`, `orgesa`, `altrim`, `hajdin`. Secili admin zgjedh fjalëkalimin gjatë konfigurimit fillestar.
+Adminët: `arditi`, `orgesa`, `altrim`, `hajdin`. Secili admin zgjedh fjalëkalimin gjatë konfigurimit fillestar dhe e ndërron në hyrjen e parë.
 
 Punëtorët: `dorian`, `triumf`, `dion`, `adhurim`, `fion`, `rinor`, `orgesa-e07`, `rinesa`, `hamdi`, `ernis`. Fjalëkalimet fillestare janë përkatësisht prefiksi privat i Netlify + numri i llogarise; punëtori duhet t’i ndërrojë në hyrjen e parë. Orgesa si punëtore ka username `orgesa-e07`, ndërsa `orgesa` është llogaria e saj admin.
 
