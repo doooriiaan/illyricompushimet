@@ -22,11 +22,11 @@
   </main>
   <script>
     const admins=[['arditi','Arditi'],['orgesa','Orgesa'],['altrim','Altrim'],['hajdin','Hajdin']];
-    const workers=[['dorian','Dorian','illyricome1'],['triumf','Triumf','illyricome2'],['dion','Dion','illyricome3'],['adhurim','Adhurim','illyricome4'],['fion','Fion','illyricome5'],['rinor','Rinor','illyricome6'],['orgesa-e07','Orgesa','illyricome7'],['rinesa','Rinesa','illyricome8'],['hamdi','Hamdi','illyricome9'],['ernis','Ernis','illyricome10']];
+    const workers=[['dorian','Dorian'],['triumf','Triumf'],['dion','Dion'],['adhurim','Adhurim'],['fion','Fion'],['rinor','Rinor'],['orgesa-e07','Orgesa'],['rinesa','Rinesa'],['hamdi','Hamdi'],['ernis','Ernis']];
     const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     function fields(items,root){document.getElementById(root).innerHTML=items.map(([id,name])=>`<div class="setup-field"><label for="pw-${id}">${esc(name)} · <code>${id}</code></label><input id="pw-${id}" type="password" minlength="10" required autocomplete="new-password" placeholder="Të paktën 10 karaktere" /></div>`).join('')}
     fields(admins,'admins');
-    document.getElementById('workers').innerHTML=workers.map(([username,name,password],i)=>`<div class="credential-row"><b>${esc(name)}</b><span>Username <code>${esc(username)}</code></span><span>Fjalëkalimi <code>${esc(password)}</code></span></div>`).join('');
+    document.getElementById('workers').innerHTML=workers.map(([username,name])=>`<div class="credential-row"><b>${esc(name)}</b><span>Username <code>${esc(username)}</code></span><span>Fjalëkalimi fillestar kërkon ndërrim në hyrjen e parë.</span></div>`).join('');
     document.getElementById('setupForm').addEventListener('submit',async e=>{e.preventDefault();const error=document.getElementById('setupError');error.textContent='';const passwords={};for(const [id] of admins)passwords[id]=document.getElementById(`pw-${id}`).value;const payload={passwords};if(!document.getElementById('setupTokenCard').hidden)payload.setupToken=document.getElementById('setupToken').value;try{const res=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const data=await res.json();if(!res.ok)throw new Error(data.error||'Konfigurimi nuk u ruajt.');location.href='/?setup=done'}catch(err){error.textContent=err.message}});
     fetch('/api/status').then(r=>r.json()).then(s=>{if(!s.setupRequired)location.replace('/');if(s.setupTokenRequired)document.getElementById('setupTokenCard').hidden=false}).catch(()=>{document.getElementById('setupError').textContent='Backend-u nuk është gati. Kontrollo databazën dhe konfigurimin te Netlify.'});
   </script>

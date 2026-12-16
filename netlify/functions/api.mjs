@@ -8,6 +8,7 @@ const MAX_JSON_SIZE = 1_000_000;
 const MAX_ATTACHMENT_SIZE = 4 * 1024 * 1024;
 const GRAPH_API = "https://graph.microsoft.com/v1.0";
 const ADMINS = [["arditi", "Arditi"], ["orgesa", "Orgesa"], ["altrim", "Altrim"], ["hajdin", "Hajdin"]];
+const WORKER_PASSWORD_PREFIX = (process.env.ILLYRICOM_WORKER_PASSWORD_PREFIX || "").trim();
 const WORKERS = [
   ["e01", "dorian", "Dorian"], ["e02", "triumf", "Triumf"], ["e03", "dion", "Dion"],
   ["e04", "adhurim", "Adhurim"], ["e05", "fion", "Fion"], ["e06", "rinor", "Rinor"],
@@ -243,6 +244,7 @@ async function setupAccounts(data) {
   const supplied = typeof data.setupToken === "string" ? data.setupToken : "";
   const a = Buffer.from(expected), b = Buffer.from(supplied);
   if (!expected || a.length !== b.length || !timingSafeEqual(a, b)) return fail(403, "Tokeni i konfigurimit nuk është i saktë.");
+  if (!/^[\x21-\x7e]{10,100}$/.test(WORKER_PASSWORD_PREFIX)) return fail(503, "Konfigurimi i fjalëkalimeve fillestare mungon në hostim.");
   const passwords = data.passwords || {};
   for (const [username] of ADMINS) if (typeof passwords[username] !== "string" || passwords[username].length < 10) return fail(400, `Vendos fjalëkalim me të paktën 10 karaktere për ${username}.`);
   try {
@@ -256,7 +258,7 @@ async function setupAccounts(data) {
         await client.query("INSERT INTO users(id,username,display_name,role,password_hash,created_at) VALUES($1,$2,$3,'admin',$4,$5)", [`a${i + 1}`, username, name, makeHash(passwords[username]), stamp]);
       }
       for (const [id, username, name, i] of WORKERS.map((row, n) => [...row, n + 1])) {
-        await client.query("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES($1,$2,$3,'employee',$4,TRUE,$5)", [id, username, name, makeHash(`illyricome${i}`), stamp]);
+        await client.query("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES($1,$2,$3,'employee',$4,TRUE,$5)", [id, username, name, makeHash(`${WORKER_PASSWORD_PREFIX}${i}`), stamp]);
       }
     });
     return json({ ok: true, message: "Konfigurimi u ruajt. Tani mund të kyçesh." }, 201);
@@ -412,6 +414,7 @@ async function retryTeamsSync(request, requestId) {
 async function createUser(request, data) {
   const auth = await requireUser(request, ["admin"]);
   if (auth.error) return auth.error;
+  if (!/^[\x21-\x7e]{10,100}$/.test(WORKER_PASSWORD_PREFIX)) return fail(503, "Konfigurimi i fjalëkalimeve fillestare mungon në hostim.");
   const admin = auth.user, name = String(data.name || "").trim().slice(0, 100);
   if (!name) return fail(400, "Plotëso emrin e punëtorit.");
   try {
@@ -425,9 +428,9 @@ async function createUser(request, data) {
       if (exists.rows.length) username = `${username}-e${number}`;
       const id = `u_${randomBytes(8).toString("hex")}`, stamp = now();
       await client.query(`INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at)
-        VALUES($1,$2,$3,'employee',$4,TRUE,$5)`, [id, username, name, makeHash(`illyricome${number}`), stamp]);
+        VALUES($1,$2,$3,'employee',$4,TRUE,$5)`, [id, username, name, makeHash(`${WORKER_PASSWORD_PREFIX}${number}`), stamp]);
       await addAudit(client, admin.id, "shtoi punëtorin", name, id, null, "", stamp);
-      return { id, username, password: `illyricome${number}` };
+      return { id, username, password: `${WORKER_PASSWORD_PREFIX}${number}` };
     });
     return json({ ok: true, ...created }, 201);
   } catch (error) { return fail(error.status || (error.code === "23505" ? 409 : 500), error.status ? error.message : "Nuk u krijua llogaria."); }

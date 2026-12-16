@@ -20,7 +20,7 @@ Në Windows mund ta nisësh edhe me `start.bat`. Serveri lokal ruan databazën t
 
 Adminët: `arditi`, `orgesa`, `altrim`, `hajdin`. Secili admin zgjedh fjalëkalimin gjatë konfigurimit fillestar.
 
-Punëtorët: `dorian`, `triumf`, `dion`, `adhurim`, `fion`, `rinor`, `orgesa-e07`, `rinesa`, `hamdi`, `ernis`. Fjalëkalimet fillestare janë përkatësisht `illyricome1` deri `illyricome10`; punëtori duhet t’i ndërrojë në hyrjen e parë. Orgesa si punëtore ka username `orgesa-e07`, ndërsa `orgesa` është llogaria e saj admin.
+Punëtorët: `dorian`, `triumf`, `dion`, `adhurim`, `fion`, `rinor`, `orgesa-e07`, `rinesa`, `hamdi`, `ernis`. Fjalëkalimet fillestare janë përkatësisht prefiksi privat i Netlify + numri i llogarise; punëtori duhet t’i ndërrojë në hyrjen e parë. Orgesa si punëtore ka username `orgesa-e07`, ndërsa `orgesa` është llogaria e saj admin.
 
 Adminët mund të shtojnë dhe çaktivizojnë llogari punëtorësh te **Ekipi**. Çaktivizimi ua ndal hyrjen dhe e ruan historikun. Sistemi nuk krijon kërkesa ose veprime prove.
 
@@ -44,6 +44,8 @@ Projekti përmban `netlify.toml` dhe një backend JavaScript/Node për Netlify F
      ```powershell
      node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
      ```
+
+   - `ILLYRICOM_WORKER_PASSWORD_PREFIX` — prefiksi privat për fjalëkalimet fillestare të punëtorëve; sistemi shton numrin e llogarisë. Secili punëtor duhet ta ndryshojë fjalëkalimin në hyrjen e parë.
 
    - `ILLYRICOM_ATTACHMENT_KEY` — çelës 32-byte (64 shifra hex) për enkriptimin e dokumenteve. Gjeneroje me:
 
