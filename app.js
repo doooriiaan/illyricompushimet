@@ -27,6 +27,7 @@
     const response = await fetch(path, { ...options, headers, cache: 'no-store' });
     const data = await response.json().catch(() => ({}));
     if (response.status === 401) { location.href = `/?portal=${portal}`; throw new Error('Kyçu përsëri për të vazhduar.'); }
+    if (response.status === 428) { location.replace('/change-password.html'); throw new Error('Ndërro fjalëkalimin para se të vazhdosh.'); }
     if (!response.ok) throw new Error(data.error || 'Veprimi nuk u krye.');
     return data;
   }
@@ -176,6 +177,7 @@
     const u=user(); if(!u)return;
     $('#sidebarName').textContent=u.name; $('#sidebarRole').textContent=isAdmin()?'Administrator':'Punëtor'; $('#sidebarAvatar').textContent=initials(u.name); $('#topAvatar').textContent=initials(u.name);
     $('#topName').textContent=u.name;
+    const accountCount=$('#accountCount'); if(accountCount&&isAdmin()) accountCount.textContent=`${state.users.length} llogari në sistem`;
     $('#bell').onclick=()=>{page=isAdmin()?'inbox':'mine';render();};
     $('#logout').onclick=async()=>{try{await api('/api/logout',{method:'POST',body:'{}'});}finally{location.href='/'}};
     $('#notificationDot').style.display=isAdmin()&&pendingCount()?'block':'none';

@@ -73,10 +73,12 @@ COOKIE_SECURE = os.environ.get("ILLYRICOM_SECURE_COOKIE", "1" if IS_VERCEL else 
 PUBLIC_ORIGIN = os.environ.get("ILLYRICOM_PUBLIC_ORIGIN", "")
 ADMINS = [("arditi", "Arditi"), ("orgesa", "Orgesa"), ("altrim", "Altrim"), ("hajdin", "Hajdin")]
 WORKERS = [
-    ("e01", "dorian", "Dorian"), ("e02", "triumf", "Triumf"), ("e03", "dion", "Dion"),
-    ("e04", "adhurim", "Adhurim"), ("e05", "fion", "Fion"), ("e06", "rinor", "Rinor"),
-    ("e07", "orgesa-e07", "Orgesa"), ("e08", "rinesa", "Rinesa"),
-    ("e09", "hamdi", "Hamdi"), ("e10", "ernis", "Ernis"),
+    ("e01", "dorian", "Dorian Krasniqi"), ("e02", "triumf", "Triumf Kurti"), ("e03", "dion", "Dion Bogaj"),
+    ("e04", "adhurim", "Adhurim Gashi"), ("e05", "fion", "Fion Islami"), ("e06", "rinor", "Rinor Halili"),
+    ("e07", "orgesa-e07", "Orgesa Berisha"), ("e08", "rinesa", "Rinesa Ibishi"),
+    ("e09", "hamdi", "Hamdi Rexha"), ("e10", "ernis", "Ernis Kasumi"),
+    ("e11", "hajdin-e11", "Hajdin Veliqi"), ("e12", "altrim-e12", "Altrim Havolli"),
+    ("e13", "ardit-kuci", "Ardit Kuci"),
 ]
 PBKDF2_ROUNDS = 310_000
 ATTACHMENT_TYPES = {
@@ -423,7 +425,7 @@ def create_teams_event(mailbox: str, request_info: dict, token: str, time_zone: 
     transaction_id = str(uuid5(NAMESPACE_URL, f"illyricom-leave:{request_info['id']}:{mailbox}"))
     payload = {
         "subject": f"{request_info['name']} — Pushim",
-        "body": {"contentType": "text", "content": "Pushim i miratuar në IllyriCom."},
+        "body": {"contentType": "text", "content": "Pushim i miratuar në ILLYRICOM."},
         "start": {"dateTime": f"{first_day.isoformat()}T00:00:00", "timeZone": time_zone},
         "end": {"dateTime": f"{end_exclusive.isoformat()}T00:00:00", "timeZone": time_zone},
         "isAllDay": True,
@@ -500,7 +502,7 @@ def sync_teams_calendar(request_id: str, actor_id: str) -> dict:
 
 
 class AppHandler(BaseHTTPRequestHandler):
-    server_version = "IllyriCom/1.0"
+    server_version = "ILLYRICOM/1.0"
 
     def log_message(self, fmt: str, *args) -> None:
         print(f"[{self.log_date_time_string()}] {self.address_string()} {fmt % args}")
@@ -1094,7 +1096,7 @@ def main() -> None:
     ATTACHMENT_CIPHER = attachment_cipher()
     with connect() as con:
         setup_done = bool(con.execute("SELECT EXISTS(SELECT 1 FROM users)").fetchone()[0])
-    print("IllyriCom Leave System")
+    print("ILLYRICOM Leave System")
     print(f"Hap: http://127.0.0.1:{PORT}")
     if not setup_done:
         print("Konfigurimi i parë: vendos fjalëkalime për llogaritë në faqen e konfigurimit.")

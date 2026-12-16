@@ -1,4 +1,4 @@
-# IllyriCom · Menaxhimi i pushimeve
+# ILLYRICOM · Menaxhimi i pushimeve
 
 Sistem me portal të veçantë për punëtorët dhe portal të veçantë për katër administratorët. Punëtori sheh vetëm kërkesat dhe dokumentet e veta; adminët menaxhojnë kërkesat e ekipit, kalendarin, llogaritë dhe historikun.
 
@@ -20,7 +20,7 @@ Në Windows mund ta nisësh edhe me `start.bat`. Serveri lokal ruan databazën t
 
 Adminët: `arditi`, `orgesa`, `altrim`, `hajdin`. Secili admin zgjedh fjalëkalimin gjatë konfigurimit fillestar dhe e ndërron në hyrjen e parë.
 
-Punëtorët: `dorian`, `triumf`, `dion`, `adhurim`, `fion`, `rinor`, `orgesa-e07`, `rinesa`, `hamdi`, `ernis`. Fjalëkalimet fillestare janë përkatësisht prefiksi privat i Netlify + numri i llogarise; punëtori duhet t’i ndërrojë në hyrjen e parë. Orgesa si punëtore ka username `orgesa-e07`, ndërsa `orgesa` është llogaria e saj admin.
+Punëtorët: Dorian Krasniqi (`dorian`), Triumf Kurti (`triumf`), Dion Bogaj (`dion`), Adhurim Gashi (`adhurim`), Fion Islami (`fion`), Rinor Halili (`rinor`), Orgesa Berisha (`orgesa-e07`), Rinesa Ibishi (`rinesa`), Hamdi Rexha (`hamdi`), Ernis Kasumi (`ernis`), Hajdin Veliqi (`hajdin-e11`), Altrim Havolli (`altrim-e12`) dhe Ardit Kuci (`ardit-kuci`). Fjalëkalimet fillestare përdorin prefiksin privat të Netlify të ndjekur nga numri i llogarisë; secili duhet ta ndërrojë në hyrjen e parë. Emrat e hyrjes për Orgesa, Hajdin dhe Altrim ndryshojnë nga username-i i tyre administrativ, që secili rol të ketë llogari të veçantë.
 
 Adminët mund të shtojnë dhe çaktivizojnë llogari punëtorësh te **Ekipi**. Çaktivizimi ua ndal hyrjen dhe e ruan historikun. Sistemi nuk krijon kërkesa ose veprime prove.
 

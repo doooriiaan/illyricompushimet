@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Konfigurimi fillestar · IllyriCom</title>
+  <title>Konfigurimi fillestar · ILLYRICOM</title>
   <link rel="stylesheet" href="styles.css" />
   <style>
     body{padding:26px 15px}.setup-wrap{max-width:800px;margin:auto}.setup-head{padding:25px 0 18px}.setup-head h1{font:700 27px var(--display);margin:7px 0}.setup-card{background:white;border:1px solid var(--line);border-radius:11px;padding:22px;margin:14px 0;box-shadow:var(--shadow)}.setup-card h2{font:700 15px var(--display);margin:0 0 5px}.setup-card>p{font-size:10px;color:#85827a;margin:0 0 16px}.setup-grid{display:grid;grid-template-columns:1fr 1fr;gap:11px}.setup-field label{display:block;font-size:10px;color:#68665f;font-weight:600}.setup-field input{width:100%;margin-top:6px;padding:10px;border:1px solid #e7e5dd;border-radius:6px;font-size:11px}.setup-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}.setup-error{color:#b14d49;font-size:11px}.setup-help{font-size:10px;color:#8a887f;line-height:1.5}.setup-help b{color:#605d54}@media(max-width:560px){.setup-grid{grid-template-columns:1fr}.setup-card{padding:16px}.setup-actions{align-items:flex-start;flex-direction:column}}
@@ -22,7 +22,7 @@
   </main>
   <script>
     const admins=[['arditi','Arditi'],['orgesa','Orgesa'],['altrim','Altrim'],['hajdin','Hajdin']];
-    const workers=[['dorian','Dorian'],['triumf','Triumf'],['dion','Dion'],['adhurim','Adhurim'],['fion','Fion'],['rinor','Rinor'],['orgesa-e07','Orgesa'],['rinesa','Rinesa'],['hamdi','Hamdi'],['ernis','Ernis']];
+    const workers=[['dorian','Dorian Krasniqi'],['triumf','Triumf Kurti'],['dion','Dion Bogaj'],['adhurim','Adhurim Gashi'],['fion','Fion Islami'],['rinor','Rinor Halili'],['orgesa-e07','Orgesa Berisha'],['rinesa','Rinesa Ibishi'],['hamdi','Hamdi Rexha'],['ernis','Ernis Kasumi'],['hajdin-e11','Hajdin Veliqi'],['altrim-e12','Altrim Havolli'],['ardit-kuci','Ardit Kuci']];
     const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     function fields(items,root){document.getElementById(root).innerHTML=items.map(([id,name])=>`<div class="setup-field"><label for="pw-${id}">${esc(name)} · <code>${id}</code></label><input id="pw-${id}" type="password" minlength="10" required autocomplete="new-password" placeholder="Të paktën 10 karaktere" /></div>`).join('')}
     fields(admins,'admins');
