@@ -28,6 +28,35 @@ from starlette.responses import Response
 from vercel.headers import set_headers as set_vercel_headers
 
 ROOT = Path(__file__).resolve().parent
+
+
+def load_local_environment() -> None:
+    """Load ignored local secrets for the standalone Python server."""
+    env_path = ROOT / ".env"
+    try:
+        entries = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for entry in entries:
+        line = entry.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if key.startswith("ILLYRICOM_") and key not in os.environ:
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '\"'):
+                value = value[1:-1]
+            os.environ[key] = value
+
+
+load_local_environment()
+
+
+def initial_worker_password(number: int) -> str:
+    prefix = os.environ.get("ILLYRICOM_WORKER_PASSWORD_PREFIX", "").strip()
+    return f"{prefix}{number}" if prefix else ""
+
+
 DATA = ROOT / "data"
 DB_PATH = DATA / "illyricom.sqlite3"
 ATTACHMENTS_PATH = DATA / "attachments"
@@ -697,6 +726,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 password = passwords.get(username, "")
                 if not isinstance(password, str) or len(password) < 10:
                     self.fail(400, f"Vendos fjalëkalim me të paktën 10 karaktere për {username}."); return
+            worker_passwords = [initial_worker_password(i) for i in range(1, len(WORKERS) + 1)]
+            if any(not password for password in worker_passwords):
+                self.fail(503, "Konfigurimi i prefiksit të fjalëkalimeve të punëtorëve mungon."); return
             stamp = now()
             with con:
                 for i, (username, name) in enumerate(ADMINS, start=1):
@@ -705,7 +737,7 @@ class AppHandler(BaseHTTPRequestHandler):
                                 (uid, username, name, "admin", make_hash(passwords[username]), stamp))
                 for i, (uid, username, name) in enumerate(WORKERS, start=1):
                     con.execute("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES(?,?,?,?,?,?,?)",
-                                (uid, username, name, "employee", make_hash(f"illyricome{i}"), 1, stamp))
+                                (uid, username, name, "employee", make_hash(worker_passwords[i - 1]), 1, stamp))
         self.json(201, {"ok": True, "message": "Konfigurimi u ruajt. Tani mund të kyçesh."})
 
     def login(self, data: dict) -> None:
@@ -917,6 +949,9 @@ class AppHandler(BaseHTTPRequestHandler):
         name = str(data.get("name", "")).strip()[:100]
         if not name:
             self.fail(400, "Plotëso emrin e punëtorit."); return
+        initial_password = initial_worker_password(1)
+        if not initial_password:
+            self.fail(503, "Konfigurimi i prefiksit të fjalëkalimeve të punëtorëve mungon."); return
         with connect() as con:
             number = con.execute("SELECT COUNT(*) FROM users WHERE role='employee'").fetchone()[0] + 1
             username = name.lower().translate(str.maketrans({"ë": "e", "ç": "c"}))
@@ -929,12 +964,12 @@ class AppHandler(BaseHTTPRequestHandler):
             try:
                 with con:
                     con.execute("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES(?,?,?,'employee',?,1,?)",
-                                (uid, username, name, make_hash(f"illyricome{number}"), stamp))
+                                (uid, username, name, make_hash(initial_worker_password(number)), stamp))
                     con.execute("INSERT INTO audit_log(actor_id,action,target,user_id,at) VALUES(?,?,?,?,?)",
                                 (admin["id"], "shtoi punëtorin", name, uid, stamp))
             except (sqlite3.IntegrityError, psycopg.IntegrityError):
                 self.fail(409, "Nuk u krijua llogaria."); return
-        self.json(201, {"ok": True, "id": uid, "username": username, "password": f"illyricome{number}"})
+        self.json(201, {"ok": True, "id": uid, "username": username, "password": initial_worker_password(number)})
 
     def update_user(self, uid: str, data: dict) -> None:
         admin = self.require_user(("admin",))
