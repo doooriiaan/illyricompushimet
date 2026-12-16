@@ -38,7 +38,7 @@
       <div class="form-grid"><label>Data e fillimit<input required type="date" name="start" /></label><label>Data e mbarimit<input required type="date" name="end" /></label></div>
       <label>Lloji i pushimit<select name="type"><option>Pushim vjetor</option><option>Pushim mjekësor</option><option>Pushim personal</option><option>Tjetër</option></select></label>
       <label>Arsyeja / shënimi<textarea name="note" rows="3" placeholder="Shkruaj një shënim (opsionale)"></textarea></label>
-      <label>Dokument mbështetës (opsional)<input type="file" name="attachment" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" /><span class="field-hint">PDF, JPG ose PNG · deri në 10 MB · dokumentin e sheh vetëm ti dhe adminët</span></label>
+      <label>Dokument mbështetës (opsional)<input type="file" name="attachment" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" /><span class="field-hint" id="attachmentSizeHint">PDF, JPG ose PNG · deri në 10 MB · dokumentin e sheh vetëm ti dhe adminët</span></label>
       <div class="form-error" id="formError"></div>
       <div class="modal-actions"><button type="button" class="button button-light close-dialog">Anulo</button><button type="submit" class="button button-gold">Dërgo kërkesën <span>→</span></button></div>
     </form>

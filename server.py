@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
+import io
 import json
 import os
 import secrets
 import sqlite3
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from email import policy
@@ -20,20 +23,26 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from uuid import NAMESPACE_URL, uuid5
 
 from cryptography.fernet import Fernet, InvalidToken
+import psycopg
+from psycopg.rows import tuple_row
+from fastapi import FastAPI, Request
+from starlette.responses import Response
+from vercel.headers import set_headers as set_vercel_headers
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 DB_PATH = DATA / "illyricom.sqlite3"
 ATTACHMENTS_PATH = DATA / "attachments"
 ATTACHMENT_KEY_PATH = DATA / ".attachment.key"
-MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024
+IS_VERCEL = os.environ.get("VERCEL") == "1"
+MAX_ATTACHMENT_SIZE = (4 if IS_VERCEL else 10) * 1024 * 1024
 GRAPH_API = "https://graph.microsoft.com/v1.0"
 GRAPH_TOKEN_TIMEOUT = 15
 GRAPH_EVENT_TIMEOUT = 15
 HOST = os.environ.get("ILLYRICOM_HOST", "0.0.0.0")
 PORT = int(os.environ.get("ILLYRICOM_PORT", "8000"))
 SESSION_TTL = 60 * 60 * 12
-COOKIE_SECURE = os.environ.get("ILLYRICOM_SECURE_COOKIE", "0") == "1"
+COOKIE_SECURE = os.environ.get("ILLYRICOM_SECURE_COOKIE", "1" if IS_VERCEL else "0") == "1"
 PUBLIC_ORIGIN = os.environ.get("ILLYRICOM_PUBLIC_ORIGIN", "")
 ADMINS = [("arditi", "Arditi"), ("orgesa", "Orgesa"), ("altrim", "Altrim"), ("hajdin", "Hajdin")]
 WORKERS = [
@@ -51,7 +60,12 @@ ATTACHMENT_TYPES = {
 }
 
 
-def attachment_cipher() -> Fernet:
+def attachment_cipher() -> Fernet | None:
+    configured_key = os.environ.get("ILLYRICOM_ATTACHMENT_KEY", "").strip()
+    if configured_key:
+        return Fernet(configured_key.encode("ascii"))
+    if IS_VERCEL:
+        return None
     DATA.mkdir(exist_ok=True)
     if ATTACHMENT_KEY_PATH.exists():
         key = ATTACHMENT_KEY_PATH.read_bytes().strip()
@@ -72,11 +86,109 @@ def attachment_cipher() -> Fernet:
 ATTACHMENT_CIPHER: Fernet | None = None
 
 
-def connect() -> sqlite3.Connection:
+class HybridRow(dict):
+    """A row that works with both SQLite's name and index lookups."""
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return tuple(self.values())[key]
+        return super().__getitem__(key)
+
+
+class PostgresCursor:
+    def __init__(self, cursor):
+        self.cursor = cursor
+
+    @property
+    def rowcount(self):
+        return self.cursor.rowcount
+
+    def _row(self, row):
+        if row is None:
+            return None
+        names = [column.name if hasattr(column, "name") else column[0]
+                 for column in self.cursor.description]
+        return HybridRow(zip(names, row))
+
+    def fetchone(self):
+        return self._row(self.cursor.fetchone())
+
+    def fetchall(self):
+        return [self._row(row) for row in self.cursor.fetchall()]
+
+
+class PostgresConnection:
+    """Small adapter so the existing parameterized SQL also works on Neon/Postgres."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.depth = 0
+
+    def execute(self, sql: str, params=()):
+        statement = sql.strip()
+        if statement.upper() == "BEGIN IMMEDIATE":
+            statement = "BEGIN"
+        return PostgresCursor(self.connection.execute(statement.replace("?", "%s"), params))
+
+    def executescript(self, sql: str):
+        for statement in sql.split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+    def __enter__(self):
+        self.depth += 1
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.depth -= 1
+        if exc_type is not None:
+            self.connection.rollback()
+        if self.depth == 0:
+            try:
+                if exc_type is None:
+                    self.connection.commit()
+                else:
+                    self.connection.rollback()
+            finally:
+                self.connection.close()
+        return False
+
+    def rollback(self):
+        self.connection.rollback()
+
+
+def connect():
+    database_url = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
+    if database_url:
+        return PostgresConnection(psycopg.connect(database_url, connect_timeout=8, row_factory=tuple_row))
+    if IS_VERCEL:
+        raise RuntimeError("DATABASE_URL nuk është konfiguruar.")
     con = sqlite3.connect(DB_PATH, timeout=15)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
     return con
+
+
+_RUNTIME_READY = False
+_RUNTIME_LOCK = threading.Lock()
+
+
+def ensure_runtime() -> None:
+    global _RUNTIME_READY, ATTACHMENT_CIPHER
+    if not IS_VERCEL or _RUNTIME_READY:
+        return
+    with _RUNTIME_LOCK:
+        if _RUNTIME_READY:
+            return
+        if not (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")):
+            raise RuntimeError("DATABASE_URL nuk është konfiguruar në Vercel.")
+        if not os.environ.get("BLOB_STORE_ID"):
+            raise RuntimeError("Lidhe një Vercel Blob privat me projektin.")
+        ATTACHMENT_CIPHER = attachment_cipher()
+        if not ATTACHMENT_CIPHER:
+            raise RuntimeError("ILLYRICOM_ATTACHMENT_KEY mungon në Vercel.")
+        init_db()
+        _RUNTIME_READY = True
 
 
 def now() -> str:
@@ -100,7 +212,75 @@ def verify_hash(password: str, encoded: str) -> bool:
         return False
 
 
+def store_attachment(storage_name: str, encrypted_data: bytes) -> None:
+    if IS_VERCEL:
+        from vercel.blob import sync as blob
+        blob.put_blob(storage_name, encrypted_data, access="private", content_type="application/octet-stream",
+                      cache_control_max_age=60)
+        return
+    stored_path = ATTACHMENTS_PATH / storage_name
+    stored_path.parent.mkdir(parents=True, exist_ok=True)
+    stored_path.write_bytes(encrypted_data)
+
+
+def read_attachment(storage_name: str) -> bytes:
+    if IS_VERCEL:
+        from vercel.blob import sync as blob
+        return blob.get_blob(storage_name, access="private").body
+    return (ATTACHMENTS_PATH / storage_name).read_bytes()
+
+
+def delete_attachment(storage_name: str) -> None:
+    if IS_VERCEL:
+        from vercel.blob import sync as blob
+        blob.delete_blob(storage_name)
+        return
+    (ATTACHMENTS_PATH / storage_name).unlink(missing_ok=True)
+
+
 def init_db() -> None:
+    if os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL"):
+        with connect() as con:
+            con.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+              id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL,
+              role TEXT NOT NULL CHECK(role IN ('admin','employee')), password_hash TEXT NOT NULL,
+              active SMALLINT NOT NULL DEFAULT 1, must_change_password SMALLINT NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+              token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              expires_at BIGINT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS leave_requests (
+              id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), type TEXT NOT NULL,
+              start_date TEXT NOT NULL, end_date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL CHECK(status IN ('pending','approved','declined')),
+              created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT REFERENCES users(id), admin_comment TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS audit_log (
+              id BIGSERIAL PRIMARY KEY, actor_id TEXT NOT NULL REFERENCES users(id),
+              action TEXT NOT NULL, target TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id),
+              request_id TEXT REFERENCES leave_requests(id), detail TEXT NOT NULL DEFAULT '', at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_requests_user ON leave_requests(user_id, start_date);
+            CREATE INDEX IF NOT EXISTS idx_requests_status ON leave_requests(status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
+            CREATE TABLE IF NOT EXISTS attachments (
+              id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE REFERENCES leave_requests(id) ON DELETE CASCADE,
+              uploader_id TEXT NOT NULL REFERENCES users(id), original_name TEXT NOT NULL,
+              content_type TEXT NOT NULL, size BIGINT NOT NULL, storage_name TEXT NOT NULL UNIQUE,
+              created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS teams_calendar_sync (
+              request_id TEXT NOT NULL REFERENCES leave_requests(id) ON DELETE CASCADE,
+              mailbox TEXT NOT NULL, event_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL CHECK(status IN ('synced','failed')),
+              error_code TEXT NOT NULL DEFAULT '', transaction_id TEXT NOT NULL, updated_at TEXT NOT NULL,
+              PRIMARY KEY(request_id, mailbox)
+            );
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password SMALLINT NOT NULL DEFAULT 0;
+            """)
+        return
     DATA.mkdir(exist_ok=True)
     with connect() as con:
         con.execute("PRAGMA journal_mode = WAL")
@@ -370,7 +550,8 @@ class AppHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        expected = f"http://{self.headers.get('Host', '')}"
+        scheme = self.headers.get("X-Forwarded-Proto", "https" if IS_VERCEL else "http").split(",", 1)[0].strip()
+        expected = f"{scheme}://{self.headers.get('Host', '')}"
         if origin == expected or (PUBLIC_ORIGIN and origin == PUBLIC_ORIGIN):
             return True
         self.fail(403, "Origjina e kërkesës nuk lejohet.")
@@ -417,7 +598,9 @@ class AppHandler(BaseHTTPRequestHandler):
         if path == "/api/status":
             with connect() as con:
                 exists = bool(con.execute("SELECT EXISTS(SELECT 1 FROM users)").fetchone()[0])
-            self.json(200, {"setupRequired": not exists}); return
+            self.json(200, {"setupRequired": not exists, "setupTokenRequired": IS_VERCEL,
+                            "maxAttachmentSize": MAX_ATTACHMENT_SIZE,
+                            "maxAttachmentMb": MAX_ATTACHMENT_SIZE // (1024 * 1024)}); return
         if path == "/api/me":
             u = self.current_user()
             if not u:
@@ -497,7 +680,12 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def setup_accounts(self, data: dict) -> None:
-        if self.client_address[0] not in ("127.0.0.1", "::1"):
+        if IS_VERCEL:
+            expected_token = os.environ.get("ILLYRICOM_SETUP_TOKEN", "")
+            supplied_token = data.get("setupToken", "")
+            if not expected_token or not isinstance(supplied_token, str) or not hmac.compare_digest(supplied_token, expected_token):
+                self.fail(403, "Tokeni i konfigurimit nuk është i saktë."); return
+        elif self.client_address[0] not in ("127.0.0.1", "::1"):
             self.fail(403, "Konfigurimi fillestar lejohet vetëm nga kompjuteri ku po punon serveri."); return
         with connect() as con:
             con.execute("BEGIN IMMEDIATE")
@@ -592,7 +780,7 @@ class AppHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0 or length > MAX_ATTACHMENT_SIZE + 64_000:
             self.close_connection = True
-            self.fail(413, "Skedari duhet të jetë deri në 10 MB."); return
+            self.fail(413, f"Skedari duhet të jetë deri në {MAX_ATTACHMENT_SIZE // (1024 * 1024)} MB."); return
         content_type = self.headers.get("Content-Type", "")
         if "\r" in content_type or "\n" in content_type or not content_type.lower().startswith("multipart/form-data;"):
             self.fail(400, "Formati i dokumentit nuk është i vlefshëm."); return
@@ -614,14 +802,13 @@ class AppHandler(BaseHTTPRequestHandler):
             self.fail(400, "Formati i dokumentit nuk është i vlefshëm."); return
         if not file_data or len(file_data) > MAX_ATTACHMENT_SIZE:
             self.fail(413 if len(file_data) > MAX_ATTACHMENT_SIZE else 400,
-                      "Skedari duhet të jetë deri në 10 MB." if len(file_data) > MAX_ATTACHMENT_SIZE else "Skedari është bosh."); return
+                      f"Skedari duhet të jetë deri në {MAX_ATTACHMENT_SIZE // (1024 * 1024)} MB." if len(file_data) > MAX_ATTACHMENT_SIZE else "Skedari është bosh."); return
         suffix = Path(original_name).suffix.lower()
         file_type = ATTACHMENT_TYPES.get(suffix)
         if not file_type or not file_type[1](file_data):
             self.fail(400, "Lejohen vetëm dokumente PDF, JPG/JPEG ose PNG të vlefshme."); return
         mime_type = file_type[0]
-        storage_name = secrets.token_hex(24) + ".bin"
-        stored_path = ATTACHMENTS_PATH / storage_name
+        storage_name = ("attachments/" if IS_VERCEL else "") + secrets.token_hex(24) + ".bin"
         with connect() as con:
             con.execute("BEGIN IMMEDIATE")
             request = con.execute("SELECT * FROM leave_requests WHERE id=?", (rid,)).fetchone()
@@ -634,9 +821,10 @@ class AppHandler(BaseHTTPRequestHandler):
             if not ATTACHMENT_CIPHER:
                 self.fail(503, "Ruajtja e sigurt e dokumenteve nuk është gati."); return
             attachment_id, stamp = secrets.token_urlsafe(18), now()
-            ATTACHMENTS_PATH.mkdir(parents=True, exist_ok=True)
+            stored = False
             try:
-                stored_path.write_bytes(ATTACHMENT_CIPHER.encrypt(file_data))
+                store_attachment(storage_name, ATTACHMENT_CIPHER.encrypt(file_data))
+                stored = True
                 with con:
                     con.execute("""INSERT INTO attachments(id,request_id,uploader_id,original_name,content_type,size,storage_name,created_at)
                         VALUES(?,?,?,?,?,?,?,?)""",
@@ -645,7 +833,11 @@ class AppHandler(BaseHTTPRequestHandler):
                                 (u["id"], "bashkëngjiti dokumentin", "dokumentin mbështetës", u["id"], rid, "Dokumenti u ruajt privatisht.", stamp))
             except Exception:
                 con.rollback()
-                stored_path.unlink(missing_ok=True)
+                if stored:
+                    try:
+                        delete_attachment(storage_name)
+                    except Exception:
+                        pass
                 self.fail(500, "Dokumenti nuk u ruajt. Provo përsëri."); return
         self.json(201, {"ok": True, "id": attachment_id})
 
@@ -662,7 +854,7 @@ class AppHandler(BaseHTTPRequestHandler):
         if not ATTACHMENT_CIPHER:
             self.fail(503, "Çelësi i dokumenteve nuk është i disponueshëm."); return
         try:
-            body = ATTACHMENT_CIPHER.decrypt((ATTACHMENTS_PATH / attachment["storage_name"]).read_bytes())
+            body = ATTACHMENT_CIPHER.decrypt(read_attachment(attachment["storage_name"]))
         except (OSError, InvalidToken):
             self.fail(500, "Dokumenti nuk mund të lexohet. Kontrollo çelësin dhe kopjen rezervë."); return
         name = attachment["original_name"]
@@ -696,8 +888,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.fail(403, "Nuk mund ta vendosësh vetë kërkesën tënde."); return
             verb = "miratoi" if decision == "approved" else "refuzoi"
             with con:
-                con.execute("UPDATE leave_requests SET status=?,decided_at=?,decided_by=?,admin_comment=? WHERE id=? AND status='pending'",
-                            (decision, stamp, u["id"], comment, rid))
+                updated = con.execute("UPDATE leave_requests SET status=?,decided_at=?,decided_by=?,admin_comment=? WHERE id=? AND status='pending'",
+                                      (decision, stamp, u["id"], comment, rid))
+                if updated.rowcount != 1:
+                    self.fail(409, "Kjo kërkesë është shqyrtuar tashmë."); return
                 con.execute("INSERT INTO audit_log(actor_id,action,target,user_id,request_id,detail,at) VALUES(?,?,?,?,?,?,?)",
                             (u["id"], verb, req["type"], req["user_id"], rid, comment, stamp))
         teams_sync = sync_teams_calendar(rid, u["id"]) if decision == "approved" else None
@@ -737,7 +931,7 @@ class AppHandler(BaseHTTPRequestHandler):
                                 (uid, username, name, make_hash(f"illyricome{number}"), stamp))
                     con.execute("INSERT INTO audit_log(actor_id,action,target,user_id,at) VALUES(?,?,?,?,?)",
                                 (admin["id"], "shtoi punëtorin", name, uid, stamp))
-            except sqlite3.IntegrityError:
+            except (sqlite3.IntegrityError, psycopg.IntegrityError):
                 self.fail(409, "Nuk u krijua llogaria."); return
         self.json(201, {"ok": True, "id": uid, "username": username, "password": f"illyricome{number}"})
 
@@ -780,6 +974,82 @@ class AppHandler(BaseHTTPRequestHandler):
                             (admin["id"], action, target["display_name"], uid,
                              "Qasja u hoq; historiku u ruajt." if not active else "Qasja u rikthye.", stamp))
         self.json(200, {"ok": True})
+
+
+class InProcessHandler(AppHandler):
+    """Run the established HTTP routes inside Vercel's ASGI request lifecycle."""
+
+    def __init__(self, method: str, path: str, headers, body: bytes, client_host: str):
+        self.command = method
+        self.path = path
+        self.headers = headers
+        self.request_version = "HTTP/1.1"
+        self.requestline = f"{method} {path} HTTP/1.1"
+        self.client_address = (client_host, 0)
+        self.rfile = io.BytesIO(body)
+        self.wfile = io.BytesIO()
+        self.response_status = 200
+        self.response_headers = {}
+        self.close_connection = True
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self.response_status = code
+
+    def send_header(self, keyword: str, value: str) -> None:
+        self.response_headers[keyword] = value
+
+    def end_headers(self) -> None:
+        return
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        self.response_status = code
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.wfile.write((explain or message or "Kërkesa nuk u gjet.").encode("utf-8"))
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.api_route("/", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+@app.api_route("/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
+async def vercel_dispatch(request: Request):
+    set_vercel_headers(request.headers)
+    path = request.url.path
+    if path not in ("/", "/index.html", "/login", "/app.js", "/styles.css"):
+        try:
+            ensure_runtime()
+        except Exception as exc:
+            print(f"Vercel runtime configuration error: {type(exc).__name__}: {exc}")
+            return Response(
+                content=json.dumps({"error": "Backend-u nuk është konfiguruar. Kontrollo DATABASE_URL, Blob privat dhe çelësin e dokumenteve."}),
+                status_code=503,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            )
+    try:
+        body = await request.body()
+        client_host = request.client.host if request.client else ""
+
+        def dispatch() -> Response:
+            handler = InProcessHandler(request.method, request.url.path, request.headers, body, client_host)
+            if request.method == "GET":
+                handler.do_GET()
+            elif request.method == "POST":
+                handler.do_POST()
+            elif request.method == "PATCH":
+                handler.do_PATCH()
+            else:
+                handler.send_error(405, "Metoda nuk lejohet.")
+            return Response(content=handler.wfile.getvalue(), status_code=handler.response_status,
+                            headers=handler.response_headers)
+
+        return await asyncio.to_thread(dispatch)
+    except Exception as exc:
+        print(f"Vercel request error: {type(exc).__name__}: {exc}")
+        return Response(content=json.dumps({"error": "Kërkesa nuk u përfundua. Provo përsëri."}),
+                        status_code=500, media_type="application/json",
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 def main() -> None:

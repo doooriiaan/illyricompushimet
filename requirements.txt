@@ -1,1 +1,4 @@
 cryptography>=44.0.0
+fastapi>=0.117.1
+psycopg[binary]>=3.2.0
+vercel>=0.13.6

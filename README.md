@@ -32,15 +32,32 @@ Serveri kontrollon rolin në çdo API-kërkesë. Punëtori nuk mund të hyjë n�
 
 Kërkesat e reja dalin në inboxin e adminëve. Miratimi ose refuzimi shkruhet në **Aktivitet** me adminin, kohën, llojin e veprimit, punëtorin dhe shënimin. Adminët i shohin ndryshimet e njëri-tjetrit pas rifreskimit automatik (çdo 4 sekonda). Vetëm pushimet e miratuara dalin në kalendar; aty shfaqet edhe inicialja e adminit vendimmarrës dhe një hover me hollësi.
 
-Punëtori mund t’i bashkëngjisë kërkesës një dokument PDF, JPG/JPEG ose PNG deri në 10 MB. Dokumentet enkriptohen në server dhe nuk shërbehen si skedarë publikë; punëtori mund t’i shohë dokumentet e veta, ndërsa adminët dokumentet e ekipit. Nëse ngarkimi dështon pasi kërkesa është krijuar, te **Pushimet e mia** shfaqet mundësia për ta provuar sërish. Çelësi i enkriptimit ruhet te `data/.attachment.key`; mbaje të përfshirë në kopjen rezervë të mbrojtur të folderit `data`, sepse pa të dokumentet e ruajtura nuk lexohen.
+Punëtori mund t’i bashkëngjisë kërkesës një dokument PDF, JPG/JPEG ose PNG deri në 10 MB në serverin lokal dhe 4 MB në Vercel. Në Vercel dokumentet enkriptohen në aplikacion dhe ruhen në Blob privat; nuk shërbehen me lidhje publike. Punëtori mund t’i shohë dokumentet e veta, ndërsa adminët dokumentet e ekipit. Nëse ngarkimi dështon pasi kërkesa është krijuar, te **Pushimet e mia** shfaqet mundësia për ta provuar sërish. Në përdorim lokal çelësi ruhet te `data/.attachment.key`; në Vercel ruhet si `ILLYRICOM_ATTACHMENT_KEY`. Ruaje çelësin rezervë në vend të sigurt, sepse pa të dokumentet nuk lexohen.
+
+### Hostimi në Vercel
+
+`server.py` ofron ASGI `app` për Vercel. Vercel nuk përdor SQLite-në lokale: shto një databazë PostgreSQL dhe lidhe me projektin përmes `DATABASE_URL`. Krijo edhe një Vercel Blob store me qasje **Private**. Vercel e lidh me `BLOB_STORE_ID` dhe OIDC; kodi nuk ruan fjalëkalim Blob në Git. Projekti cakton funksionet në Frankfurt (`fra1`); zgjidh Frankfurt edhe për databazën dhe Blob.
+
+Shto këto variabla në **Project → Settings → Environment Variables**:
+
+- `DATABASE_URL` — lidhja PostgreSQL nga Neon ose ofruesi tjetër.
+- `ILLYRICOM_ATTACHMENT_KEY` — çelës Fernet i krijuar me `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+- `ILLYRICOM_SETUP_TOKEN` — token i rastësishëm njëpërdorimësh, krijoje me `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+- `ILLYRICOM_GRAPH_TENANT_ID`, `ILLYRICOM_GRAPH_CLIENT_ID`, `ILLYRICOM_GRAPH_CLIENT_SECRET` — kredencialet e aplikacionit Microsoft Entra për sinkronizimin Teams.
+- `ILLYRICOM_TEAMS_ADMIN_EMAILS` — katër email-at e mailbox-ave të adminëve, të ndarë me presje.
+- `ILLYRICOM_TEAMS_TIME_ZONE` — opsionale; parazgjedhja është `Central European Standard Time`.
+
+Pasi databaza dhe Blob të jenë lidhur dhe variablat të jenë vendosur, hap `/setup.html`, vendos tokenin dhe cakto fjalëkalimet e katër adminëve. Punëtorët marrin kredencialet fillestare që shfaq sistemi dhe duhet t’i ndërrojnë në hyrjen e parë. Pas konfigurimit fillestar, hiqe `ILLYRICOM_SETUP_TOKEN` nga mjedisi. Databaza e re nuk përmban të dhënat lokale; llogaritë krijohen në konfigurimin e parë.
+
+Vercel Functions kufizon trupin e kërkesës në 4.5 MB, prandaj dokumenti në Vercel kufizohet në 4 MB që të përfshihet edhe multipart-i. Për përdorim të kompanisë, plani Hobby i Vercel-it nuk lejohet për përdorim komercial sipas [kushteve të Vercel-it](https://vercel.com/legal/terms); për prodhim duhet plan që lejon përdorim biznesi.
 
 ### Sinkronizimi me Teams
 
-Kur admini miraton pushimin, serveri mund ta krijojë menjëherë si ngjarje gjithëditore në kalendarët Exchange të katër adminëve, të cilët shfaqen në kalendarin e Teams. Titulli ka vetëm emrin e punëtorit dhe fjalën “Pushim”; nuk dërgohet dokumenti mjekësor ose lloji i pushimit në Teams. Nëse një kalendar nuk sinkronizohet, te kërkesa shfaqet butoni **Riprovo**.
+Vetëm kur admini e miraton pushimin, serveri mund ta krijojë si ngjarje gjithëditore në kalendarët Exchange të katër adminëve, të cilët shfaqen në kalendarin e Teams. Kërkesat në pritje dhe ato të refuzuara nuk dërgohen. Edhe butoni **Riprovo** punon vetëm për pushime të miratuara. Titulli ka vetëm emrin e punëtorit dhe fjalën “Pushim”; nuk dërgohet dokumenti mjekësor ose lloji i pushimit në Teams.
 
-Për ta aktivizuar, administratori i Microsoft 365 duhet të regjistrojë aplikacion në Microsoft Entra, t’i japë Graph lejen **Application `Calendars.ReadWrite`** me pëlqim administratori dhe ta kufizojë qasjen te katër mailbox-at e adminëve në Exchange. Pastaj caktohen këto variabla të mjedisit te kompjuteri/serveri ku niset aplikacioni: `ILLYRICOM_GRAPH_TENANT_ID`, `ILLYRICOM_GRAPH_CLIENT_ID`, `ILLYRICOM_GRAPH_CLIENT_SECRET`, `ILLYRICOM_TEAMS_ADMIN_EMAILS` (katër email-a të ndarë me presje). Mos e ruaj sekretin në kod ose në Git. Opsionale: `ILLYRICOM_TEAMS_TIME_ZONE` (parazgjedhja `Central European Standard Time`). Pa këto konfigurime, kërkesa miratohet normalisht, por ngjarja nuk dërgohet në Teams.
+Për ta aktivizuar, administratori i Microsoft 365 duhet të regjistrojë aplikacionin në Microsoft Entra dhe në Exchange Online t’i caktojë aplikacionit lejen **Application `Calendars.ReadWrite`** të kufizuar me **RBAC for Applications** te katër mailbox-at e adminëve. Nëse përdoret RBAC for Applications, mos i jep aplikacionit edhe lejen `Calendars.ReadWrite` pa kufizim në Entra: lejet e pakufizuara dhe ato me scope bashkohen dhe mund ta zgjerojnë qasjen te mailbox-at e tjerë. Pastaj vendosen vlerat e mësipërme te **Vercel → Project → Settings → Environment Variables**. Mos e ruaj sekretin në kod ose në Git. Pa këto konfigurime, kërkesa miratohet normalisht, por ngjarja nuk dërgohet në Teams.
 
-Databaza ruhet te `data/illyricom.sqlite3`; fjalëkalimet ruhen si hash, jo tekst i lexueshëm. Konfigurimi fillestar mund të kryhet vetëm një herë. Bëj kopje rezervë të folderit `data` për të ruajtur historikun.
+Në përdorim lokal databaza ruhet te `data/illyricom.sqlite3`; në Vercel përdoret PostgreSQL e lidhur me projektin. Fjalëkalimet ruhen si hash, jo tekst i lexueshëm. Konfigurimi fillestar mund të kryhet vetëm një herë. Bëj kopje rezervë të databazës dhe të `ILLYRICOM_ATTACHMENT_KEY` për të ruajtur historikun dhe dokumentet.
 
 Sistemi nis pa kërkesa, historik ose veprime të sajuara. Konfigurimi fillestar shton vetëm katër adminët dhe dhjetë punëtorët e dhënë.
 

@@ -16,6 +16,8 @@
   let calendarYear = currentYear;
   let decisionRequestId = null;
   let toastTimer;
+  let maxAttachmentSize = 10 * 1024 * 1024;
+  let maxAttachmentMb = 10;
   const user = () => currentUser;
   const isAdmin = () => user()?.role === 'admin';
   const displayName = id => state.users.find(u => u.id === id)?.name || 'Përdorues i panjohur';
@@ -34,6 +36,12 @@
       state = data; currentUser = data.user; currentUserId = currentUser.id; render();
     } catch (err) { toast(err.message || 'Nuk u lidh me serverin.'); }
   }
+  api('/api/status', { method: 'GET', headers: {} }).then(meta => {
+    if (Number.isFinite(meta.maxAttachmentSize) && meta.maxAttachmentSize > 0) maxAttachmentSize = meta.maxAttachmentSize;
+    if (Number.isFinite(meta.maxAttachmentMb) && meta.maxAttachmentMb > 0) maxAttachmentMb = meta.maxAttachmentMb;
+    const hint = $('#attachmentSizeHint');
+    if (hint) hint.textContent = `PDF, JPG ose PNG · deri në ${maxAttachmentMb} MB · dokumentin e sheh vetëm ti dhe adminët`;
+  }).catch(() => {});
   const toast = message => { const el = $('#toast'); el.textContent = message; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), message.length > 90 ? 6000 : 2700); };
   const fmt = (date, opts = { day: 'numeric', month: 'long', year: 'numeric' }) => date ? new Intl.DateTimeFormat('en-US', opts).format(new Date(`${date.slice(0, 10)}T12:00:00`)) : '—';
   const rangeLabel = r => r.start === r.end ? fmt(r.start) : `${fmt(r.start, { day: 'numeric', month: 'long' })} – ${fmt(r.end, { day: 'numeric', month: 'long', year: 'numeric' })}`;
@@ -157,7 +165,7 @@
     $('#addWorkerForm')?.addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;$('#teamError').textContent='';try{const created=await api('/api/users',{method:'POST',body:JSON.stringify({name:f.elements.name.value})});f.reset();await refresh();toast(`Llogaria u krijua · username: ${created.username} · fjalëkalimi: ${created.password}`);}catch(err){$('#teamError').textContent=err.message;}});
   }
   async function uploadAttachment(requestId, file) {
-    if (file.size > 10 * 1024 * 1024) throw new Error('Skedari duhet të jetë deri në 10 MB.');
+    if (file.size > maxAttachmentSize) throw new Error(`Skedari duhet të jetë deri në ${maxAttachmentMb} MB.`);
     const payload = new FormData(); payload.append('file', file);
     return api(`/api/requests/${encodeURIComponent(requestId)}/attachment`, { method: 'POST', body: payload });
   }
@@ -174,7 +182,7 @@
     $('#todayLabel').textContent=new Intl.DateTimeFormat('en-US',{weekday:'short',day:'numeric',month:'long'}).format(new Date());
     renderNav(); renderPage();
   }
-  $('#requestForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;const start=f.elements.start.value,end=f.elements.end.value,error=$('#formError');error.textContent='';if(!start||!end||end<start){error.textContent='Zgjidh data të vlefshme; data e mbarimit duhet të jetë pas fillimit.';return;}if(start<ymd(new Date())){error.textContent='Data e fillimit nuk mund të jetë në të kaluarën.';return;}const file=f.elements.attachment?.files?.[0];if(file&&file.size>10*1024*1024){error.textContent='Dokumenti duhet të jetë deri në 10 MB.';return;}const submit=f.querySelector('[type="submit"]');submit.disabled=true;try{const created=await api('/api/requests',{method:'POST',body:JSON.stringify({start,end,type:f.elements.type.value,note:f.elements.note.value.trim()})});let attachmentError='';if(file){try{await uploadAttachment(created.id,file);}catch(err){attachmentError=err.message;}}$('#requestDialog').close();await refresh();toast(attachmentError?`Kërkesa u dërgua. Dokumenti nuk u ngarkua; mund ta provosh te Pushimet e mia. ${attachmentError}`:file?'Kërkesa dhe dokumenti u dërguan administratorëve.':'Kërkesa u dërgua administratorëve.');}catch(err){error.textContent=err.message;}finally{submit.disabled=false;}});
+  $('#requestForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;const start=f.elements.start.value,end=f.elements.end.value,error=$('#formError');error.textContent='';if(!start||!end||end<start){error.textContent='Zgjidh data të vlefshme; data e mbarimit duhet të jetë pas fillimit.';return;}if(start<ymd(new Date())){error.textContent='Data e fillimit nuk mund të jetë në të kaluarën.';return;}const file=f.elements.attachment?.files?.[0];if(file&&file.size>maxAttachmentSize){error.textContent=`Dokumenti duhet të jetë deri në ${maxAttachmentMb} MB.`;return;}const submit=f.querySelector('[type="submit"]');submit.disabled=true;try{const created=await api('/api/requests',{method:'POST',body:JSON.stringify({start,end,type:f.elements.type.value,note:f.elements.note.value.trim()})});let attachmentError='';if(file){try{await uploadAttachment(created.id,file);}catch(err){attachmentError=err.message;}}$('#requestDialog').close();await refresh();toast(attachmentError?`Kërkesa u dërgua. Dokumenti nuk u ngarkua; mund ta provosh te Pushimet e mia. ${attachmentError}`:file?'Kërkesa dhe dokumenti u dërguan administratorëve.':'Kërkesa u dërgua administratorëve.');}catch(err){error.textContent=err.message;}finally{submit.disabled=false;}});
   $('#decisionForm').addEventListener('submit',async e=>{e.preventDefault();if(!decisionRequestId)return;const status=$('#decisionSubmit').dataset.status;try{const result=await api(`/api/requests/${encodeURIComponent(decisionRequestId)}/decision`,{method:'POST',body:JSON.stringify({status,comment:e.currentTarget.elements.comment.value.trim()})});$('#decisionDialog').close();await refresh();if(status==='declined'){toast('Kërkesa u refuzua.');return;}const sync=result.teamsSync;if(!sync?.configured)toast('Pushimi u miratua. Lidhja me Teams pret konfigurimin e Microsoft 365.');else if(sync.failed)toast(`Pushimi u miratua; Teams u sinkronizua në ${sync.synced}/${sync.total} kalendarë. Mund të provosh përsëri.`);else toast('Pushimi u miratua dhe u dërgua në kalendarët e Teams.');}catch(err){toast(err.message);}});
   $$('.close-dialog').forEach(b=>b.addEventListener('click',()=>b.closest('dialog').close()));
   $('#todayLabel').textContent=new Intl.DateTimeFormat('en-US',{weekday:'short',day:'numeric',month:'long'}).format(new Date());
