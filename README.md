@@ -34,6 +34,21 @@ Kërkesat e reja dalin në inboxin e adminëve. Miratimi ose refuzimi shkruhet n
 
 Punëtori mund t’i bashkëngjisë kërkesës një dokument PDF, JPG/JPEG ose PNG deri në 10 MB në serverin lokal dhe 4 MB në Vercel. Në Vercel dokumentet enkriptohen në aplikacion dhe ruhen në Blob privat; nuk shërbehen me lidhje publike. Punëtori mund t’i shohë dokumentet e veta, ndërsa adminët dokumentet e ekipit. Nëse ngarkimi dështon pasi kërkesa është krijuar, te **Pushimet e mia** shfaqet mundësia për ta provuar sërish. Në përdorim lokal çelësi ruhet te `data/.attachment.key`; në Vercel ruhet si `ILLYRICOM_ATTACHMENT_KEY`. Ruaje çelësin rezervë në vend të sigurt, sepse pa të dokumentet nuk lexohen.
 
+### Hostimi falas në Azure App Service
+
+Azure mund ta japë aplikacionin në një adresë falas `https://<emri>.azurewebsites.net`. Krijo një Web App Linux me Python 3.14, planin **Free F1**, dhe cakto komandën e nisjes `python server.py`. Te **Configuration → Application settings**, cakto:
+
+- `ILLYRICOM_HOST=0.0.0.0`
+- `ILLYRICOM_PORT=8000`
+- `ILLYRICOM_DATA_DIR=/home/illyricom-data` — databaza SQLite, dokumentet e enkriptuara dhe çelësi rezervë ruhen në hapësirën e qëndrueshme të App Service.
+- `ILLYRICOM_SECURE_COOKIE=1`
+- `ILLYRICOM_PUBLIC_ORIGIN=https://<emri>.azurewebsites.net`
+- `ILLYRICOM_GRAPH_TENANT_ID`, `ILLYRICOM_GRAPH_CLIENT_ID`, `ILLYRICOM_GRAPH_CLIENT_SECRET`, `ILLYRICOM_TEAMS_ADMIN_EMAILS` — për sinkronizimin e kalendarëve të katër adminëve.
+
+Aktivizo **Always On** vetëm nëse plani e lejon; F1 mund ta ndalë aplikacionin kur tejkalohen kuotat dhe Microsoft e përcakton këtë plan për zhvillim e testim, pa SLA. Ky konfigurim është për pilot falas; për përdorim të rregullt duhet plan që mbulon ngarkesën dhe ruajtjen rezervë.
+
+Nëse GitHub lidhet te **Deployment Center**, zgjidh repository `doooriiaan/IllyriCom-Pushimet` dhe degën `main`; sigurohu që folderi i projektit të jetë rrënja e deployment-it. Aplikacioni nis pa kërkesa dhe konfigurimi i parë bëhet te `/setup.html`.
+
 ### Hostimi në Vercel
 
 `server.py` ofron ASGI `app` për Vercel. Vercel nuk përdor SQLite-në lokale: shto një databazë PostgreSQL dhe lidhe me projektin përmes `DATABASE_URL`. Krijo edhe një Vercel Blob store me qasje **Private**. Vercel e lidh me `BLOB_STORE_ID` dhe OIDC; kodi nuk ruan fjalëkalim Blob në Git. Projekti cakton funksionet në Frankfurt (`fra1`); zgjidh Frankfurt edhe për databazën dhe Blob.
