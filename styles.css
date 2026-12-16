@@ -63,3 +63,27 @@
   .calendar-cell{min-height:56px;padding:3px 2px}
   .calendar-entry{font-size:6px}
 }
+.page-wrap{max-width:1640px;padding-left:clamp(22px,2.8vw,44px);padding-right:clamp(22px,2.8vw,44px)}
+body{font-size:15px}
+.nav-item{font-size:13px}
+.workspace b{font-size:13px}.workspace small{font-size:11px}
+.breadcrumbs,.breadcrumbs strong{font-size:12px}.today-pill{font-size:11px}.role-label{font-size:11px}
+.page-title-row h1{font-size:29px}.page-subtitle{font-size:13px}.eyebrow{font-size:10px}
+.button{font-size:12px}
+.stat-head{font-size:11px}.stat-value{font-size:26px}.stat-caption{font-size:10px}
+.panel-title{font-size:13px}.panel-subtitle{font-size:11px}
+.data-table th{font-size:10px}.data-table td{font-size:11px}.person-sub{font-size:10px}
+.status,.tiny-action{font-size:10px}.activity-copy{font-size:11px}.activity-time{font-size:10px}
+.login-field{font-size:11px}.login-field input{font-size:12px}
+@media(max-width:1050px){.page-wrap{padding-left:25px;padding-right:25px}}
+@media(max-width:720px){
+  .page-wrap{padding:20px 9px 32px}
+  .page-title-row h1{font-size:24px}
+  .page-subtitle{font-size:12px}
+  .stat-card{padding:12px}
+  .stat-value{font-size:22px}
+  .panel-title{font-size:13px}
+  .data-table td{font-size:10.5px}
+  .table-scroll{max-width:calc(100vw - 20px)}
+}
+@media(max-width:380px){.page-wrap{padding-left:7px;padding-right:7px}.stat-card{padding:10px}}
