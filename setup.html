@@ -16,7 +16,7 @@
     <form id="setupForm">
       <section class="setup-card"><h2>Administratorët</h2><p>Vetëm këto katër llogari mund të miratojnë ose refuzojnë kërkesa.</p><div class="setup-grid" id="admins"></div></section>
       <section class="setup-card"><h2>Punëtorët · kredencialet fillestare</h2><p>Username-i është emri. Secili merr fjalëkalim sipas numrit të tij dhe e ndërron në hyrjen e parë.</p><div class="credential-list" id="workers"></div></section>
-      <section class="setup-card" id="setupTokenCard" hidden><h2>Tokeni i konfigurimit të Vercel-it</h2><p>Vendose vlerën që administratori e shtoi si <code>ILLYRICOM_SETUP_TOKEN</code> te Environment Variables.</p><label class="setup-field">Tokeni<input id="setupToken" type="password" autocomplete="off" /></label></section>
+      <section class="setup-card" id="setupTokenCard" hidden><h2>Tokeni i konfigurimit</h2><p>Vendose vlerën që u shtua si <code>ILLYRICOM_SETUP_TOKEN</code> te variablat sekrete të hostimit.</p><label class="setup-field">Tokeni<input id="setupToken" type="password" autocomplete="off" /></label></section>
       <div class="setup-card setup-actions"><span class="setup-help">Fjalëkalimet e adminëve duhet të kenë të paktën 10 karaktere. Shpërndaji secilit punëtor vetëm kredencialet e veta.</span><div><div class="setup-error" id="setupError"></div><button class="button button-gold" type="submit">Ruaj llogaritë <span>→</span></button></div></div>
     </form>
   </main>
@@ -28,7 +28,7 @@
     fields(admins,'admins');
     document.getElementById('workers').innerHTML=workers.map(([username,name,password],i)=>`<div class="credential-row"><b>${esc(name)}</b><span>Username <code>${esc(username)}</code></span><span>Fjalëkalimi <code>${esc(password)}</code></span></div>`).join('');
     document.getElementById('setupForm').addEventListener('submit',async e=>{e.preventDefault();const error=document.getElementById('setupError');error.textContent='';const passwords={};for(const [id] of admins)passwords[id]=document.getElementById(`pw-${id}`).value;const payload={passwords};if(!document.getElementById('setupTokenCard').hidden)payload.setupToken=document.getElementById('setupToken').value;try{const res=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const data=await res.json();if(!res.ok)throw new Error(data.error||'Konfigurimi nuk u ruajt.');location.href='/?setup=done'}catch(err){error.textContent=err.message}});
-    fetch('/api/status').then(r=>r.json()).then(s=>{if(!s.setupRequired)location.replace('/');if(s.setupTokenRequired)document.getElementById('setupTokenCard').hidden=false}).catch(()=>{document.getElementById('setupError').textContent='Backend-u nuk është gati. Kontrollo lidhjen e databazës te Vercel.'});
+    fetch('/api/status').then(r=>r.json()).then(s=>{if(!s.setupRequired)location.replace('/');if(s.setupTokenRequired)document.getElementById('setupTokenCard').hidden=false}).catch(()=>{document.getElementById('setupError').textContent='Backend-u nuk është gati. Kontrollo databazën dhe konfigurimin te Netlify.'});
   </script>
 </body>
 </html>

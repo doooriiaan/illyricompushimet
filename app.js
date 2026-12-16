@@ -192,5 +192,5 @@
     const editing=$('dialog[open]')||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName);
     const before=JSON.stringify({users:state.users,requests:state.requests,audit:state.audit});
     api('/api/snapshot',{method:'GET',headers:{}}).then(data=>{const next=JSON.stringify({users:data.users,requests:data.requests,audit:data.audit});if(next!==before&&!editing){state=data;currentUser=data.user;currentUserId=currentUser.id;render();}}).catch(()=>{});
-  },4000);
+  },10000);
 })();

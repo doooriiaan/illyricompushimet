@@ -1,0 +1,518 @@
+import { createHash, createCipheriv, createDecipheriv, randomBytes, pbkdf2Sync, timingSafeEqual } from "node:crypto";
+import { getDatabase } from "@netlify/database";
+import { getStore } from "@netlify/blobs";
+
+const COOKIE = "illyricom_session";
+const SESSION_TTL = 12 * 60 * 60;
+const MAX_JSON_SIZE = 1_000_000;
+const MAX_ATTACHMENT_SIZE = 4 * 1024 * 1024;
+const GRAPH_API = "https://graph.microsoft.com/v1.0";
+const ADMINS = [["arditi", "Arditi"], ["orgesa", "Orgesa"], ["altrim", "Altrim"], ["hajdin", "Hajdin"]];
+const WORKERS = [
+  ["e01", "dorian", "Dorian"], ["e02", "triumf", "Triumf"], ["e03", "dion", "Dion"],
+  ["e04", "adhurim", "Adhurim"], ["e05", "fion", "Fion"], ["e06", "rinor", "Rinor"],
+  ["e07", "orgesa-e07", "Orgesa"], ["e08", "rinesa", "Rinesa"], ["e09", "hamdi", "Hamdi"],
+  ["e10", "ernis", "Ernis"],
+];
+const FILE_TYPES = {
+  ".pdf": { mime: "application/pdf", valid: bytes => bytes.subarray(0, 5).toString() === "%PDF-" },
+  ".png": { mime: "image/png", valid: bytes => bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) },
+  ".jpg": { mime: "image/jpeg", valid: bytes => bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 },
+  ".jpeg": { mime: "image/jpeg", valid: bytes => bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 },
+};
+
+let database;
+const db = () => database ??= getDatabase();
+const pool = () => db().pool;
+const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+const response = (value, status = 200, headers = {}) => new Response(
+  typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value),
+  { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers } },
+);
+const json = (value, status = 200, headers = {}) => response(value, status, { "Content-Type": "application/json; charset=utf-8", ...headers });
+const fail = (status, error) => json({ error }, status);
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+const makeHash = password => {
+  const salt = randomBytes(16);
+  const digest = pbkdf2Sync(password, salt, 310_000, 32, "sha256");
+  return `pbkdf2_sha256$310000$${salt.toString("hex")}$${digest.toString("hex")}`;
+};
+const verifyHash = (password, encoded) => {
+  try {
+    const [algo, rounds, saltHex, expectedHex] = encoded.split("$");
+    if (algo !== "pbkdf2_sha256" || !/^\d+$/.test(rounds) || !/^[0-9a-f]+$/i.test(saltHex) || !/^[0-9a-f]+$/i.test(expectedHex)) return false;
+    const expected = Buffer.from(expectedHex, "hex");
+    const actual = pbkdf2Sync(password, Buffer.from(saltHex, "hex"), Number(rounds), expected.length, "sha256");
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  } catch { return false; }
+};
+const tx = async fn => {
+  const client = await pool().connect();
+  try { await client.query("BEGIN"); const value = await fn(client); await client.query("COMMIT"); return value; }
+  catch (error) { await client.query("ROLLBACK").catch(() => {}); throw error; }
+  finally { client.release(); }
+};
+const query = async (text, values = []) => (await pool().query(text, values)).rows;
+const parseCookies = header => Object.fromEntries((header || "").split(";").map(item => {
+  const at = item.indexOf("=");
+  return at < 0 ? ["", ""] : [item.slice(0, at).trim(), decodeURIComponent(item.slice(at + 1).trim())];
+}));
+const setCookie = token => `${COOKIE}=${token}; Path=/; Max-Age=${SESSION_TTL}; HttpOnly; SameSite=Strict; Secure`;
+const clearCookie = `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure`;
+const toUser = row => ({ id: row.id, username: row.username, name: row.display_name, role: row.role, active: Boolean(row.active), mustChangePassword: Boolean(row.must_change_password) });
+const toRequest = row => ({
+  id: row.id, userId: row.user_id, type: row.type, start: row.start_date, end: row.end_date, note: row.note,
+  status: row.status, createdAt: row.created_at, createdBy: row.created_by, decidedAt: row.decided_at,
+  decidedBy: row.decided_by_name, adminComment: row.admin_comment,
+  attachment: row.attachment_id ? { id: row.attachment_id, name: row.attachment_name, size: Number(row.attachment_size), createdAt: row.attachment_created_at } : null,
+  teamsSynced: Number(row.teams_synced || 0), teamsTotal: Number(row.teams_total || 0), teamsFailed: Number(row.teams_failed || 0),
+});
+const toAudit = row => ({ id: String(row.id), actor: row.actor, action: row.action, target: row.target, userId: row.user_id, requestId: row.request_id, detail: row.detail, at: row.at });
+const attachmentKey = () => {
+  const value = (process.env.ILLYRICOM_ATTACHMENT_KEY || "").trim();
+  if (!/^[0-9a-f]{64}$/i.test(value)) return null;
+  return Buffer.from(value, "hex");
+};
+const encryptFile = data => {
+  const key = attachmentKey();
+  if (!key) throw new Error("attachment_key_missing");
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  return Buffer.concat([iv, cipher.update(data), cipher.final(), cipher.getAuthTag()]);
+};
+const decryptFile = data => {
+  const key = attachmentKey();
+  if (!key || data.length < 28) throw new Error("attachment_key_missing");
+  const iv = data.subarray(0, 12), tag = data.subarray(data.length - 16), ciphertext = data.subarray(12, data.length - 16);
+  const decipher = createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+};
+const blobStore = () => getStore("illyricom-private-attachments", { consistency: "strong" });
+const uuid5 = name => {
+  const namespace = Buffer.from("6ba7b8119dad11d180b400c04fd430c8", "hex");
+  const hash = createHash("sha1").update(namespace).update(name).digest().subarray(0, 16);
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
+
+function getTeamsConfig() {
+  const tenant = (process.env.ILLYRICOM_GRAPH_TENANT_ID || "").trim();
+  const clientId = (process.env.ILLYRICOM_GRAPH_CLIENT_ID || "").trim();
+  const clientSecret = (process.env.ILLYRICOM_GRAPH_CLIENT_SECRET || "").trim();
+  const mailboxes = (process.env.ILLYRICOM_TEAMS_ADMIN_EMAILS || "").split(",").map(value => value.trim().toLowerCase()).filter(Boolean);
+  if (!tenant || !clientId || !clientSecret || mailboxes.length !== 4 || new Set(mailboxes).size !== 4 || mailboxes.some(value => !value.includes("@"))) return null;
+  return { tenant, clientId, clientSecret, mailboxes, timeZone: (process.env.ILLYRICOM_TEAMS_TIME_ZONE || "Central European Standard Time").trim() };
+}
+
+async function graphToken(config) {
+  const url = `https://login.microsoftonline.com/${encodeURIComponent(config.tenant)}/oauth2/v2.0/token`;
+  let result;
+  try {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret, scope: "https://graph.microsoft.com/.default", grant_type: "client_credentials" }),
+      signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) throw new Error(`token_http_${res.status}`);
+    result = await res.json();
+  } catch (error) { throw new Error(error.message?.startsWith("token_http_") ? error.message : "token_network_error"); }
+  if (!result.access_token) throw new Error("token_missing");
+  return result.access_token;
+}
+
+async function createTeamsEvent(mailbox, requestInfo, token, timeZone) {
+  const start = new Date(`${requestInfo.start}T00:00:00Z`);
+  const end = new Date(`${requestInfo.end}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() + 1);
+  const transactionId = uuid5(`illyricom-leave:${requestInfo.id}:${mailbox}`);
+  const graphMailbox = encodeURIComponent(mailbox).replace(/%40/gi, "@");
+  const url = `${GRAPH_API}/users/${graphMailbox}/events`;
+  try {
+    const res = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ subject: `${requestInfo.name} — Pushim`, body: { contentType: "text", content: "Pushim i miratuar në IllyriCom." },
+        start: { dateTime: `${requestInfo.start}T00:00:00`, timeZone }, end: { dateTime: `${end.toISOString().slice(0, 10)}T00:00:00`, timeZone },
+        isAllDay: true, showAs: "free", isReminderOn: false, transactionId }), signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return ["", `event_http_${res.status}`];
+    const result = await res.json();
+    return result.id ? [result.id, ""] : ["", "event_invalid_response"];
+  } catch { return ["", "event_network_error"]; }
+}
+
+async function syncTeamsCalendar(requestId, actorId) {
+  const config = getTeamsConfig();
+  if (!config) return { configured: false, synced: 0, total: 0, failed: 0 };
+  const [req] = await query("SELECT r.*, u.display_name FROM leave_requests r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.status='approved'", [requestId]);
+  if (!req) return { configured: true, synced: 0, total: 0, failed: 0 };
+  if (req.end_date < new Date().toISOString().slice(0, 10)) return { configured: true, synced: 0, total: 0, failed: 0, expired: true };
+  const existingRows = await query("SELECT * FROM teams_calendar_sync WHERE request_id=$1", [requestId]);
+  const existing = new Map(existingRows.map(row => [row.mailbox, row]));
+  const targets = config.mailboxes.filter(mailbox => !existing.has(mailbox) || existing.get(mailbox).status !== "synced");
+  let counts;
+  if (targets.length) {
+    const info = { id: requestId, name: req.display_name, start: req.start_date, end: req.end_date };
+    let results;
+    try {
+      const token = await graphToken(config);
+      results = Object.fromEntries(await Promise.all(targets.map(async mailbox => [mailbox, await createTeamsEvent(mailbox, info, token, config.timeZone)])));
+    } catch (error) { results = Object.fromEntries(targets.map(mailbox => [mailbox, ["", error.message || "token_network_error"]])); }
+    const stamp = now();
+    await tx(async client => {
+      for (const mailbox of targets) {
+        const [eventId, errorCode] = results[mailbox];
+        await client.query(`INSERT INTO teams_calendar_sync(request_id,mailbox,event_id,status,error_code,transaction_id,updated_at)
+          VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(request_id,mailbox) DO UPDATE SET event_id=EXCLUDED.event_id,status=EXCLUDED.status,
+          error_code=EXCLUDED.error_code,transaction_id=EXCLUDED.transaction_id,updated_at=EXCLUDED.updated_at`,
+          [requestId, mailbox, eventId, eventId ? "synced" : "failed", errorCode, uuid5(`illyricom-leave:${requestId}:${mailbox}`), stamp]);
+      }
+      const rows = await client.query("SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status='synced')::int AS synced FROM teams_calendar_sync WHERE request_id=$1", [requestId]);
+      counts = rows.rows[0];
+      await client.query("INSERT INTO audit_log(actor_id,action,target,user_id,request_id,detail,at) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        [actorId, "sinkronizoi", "kalendarët e Teams", req.user_id, requestId, `Pushimi u shtua në ${counts.synced} nga ${counts.total} kalendarë.`, stamp]);
+    });
+  } else {
+    [counts] = await query("SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status='synced')::int AS synced FROM teams_calendar_sync WHERE request_id=$1", [requestId]);
+  }
+  const synced = Number(counts?.synced || 0);
+  return { configured: true, synced, total: config.mailboxes.length, failed: config.mailboxes.length - synced };
+}
+
+async function currentUser(request) {
+  const token = parseCookies(request.headers.get("cookie"))[COOKIE];
+  if (!token) return null;
+  const [user] = await query(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
+    WHERE s.token_hash=$1 AND s.expires_at>$2 AND u.active=TRUE`, [sha256(token), Math.floor(Date.now() / 1000)]);
+  return user || null;
+}
+async function requireUser(request, roles = null, allowPasswordChange = false) {
+  const user = await currentUser(request);
+  if (!user) return { error: fail(401, "Hyr përsëri për të vazhduar.") };
+  if (roles && !roles.includes(user.role)) return { error: fail(403, "Nuk ke leje për këtë veprim.") };
+  if (user.must_change_password && !allowPasswordChange) return { error: fail(428, "Ndërro fjalëkalimin para se të vazhdosh.") };
+  return { user };
+}
+function checkOrigin(request) {
+  const origin = request.headers.get("origin");
+  if (!origin) return null;
+  const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
+  const scheme = (request.headers.get("x-forwarded-proto") || new URL(request.url).protocol.slice(0, -1)).split(",")[0].trim();
+  const expected = host ? `${scheme}://${host}` : new URL(request.url).origin;
+  const configured = (process.env.ILLYRICOM_PUBLIC_ORIGIN || "").replace(/\/$/, "");
+  return origin === expected || (configured && origin === configured) ? null : fail(403, "Origjina e kërkesës nuk lejohet.");
+}
+async function readJson(request) {
+  const length = Number(request.headers.get("content-length") || 0);
+  if (length > MAX_JSON_SIZE) throw new Error("Kërkesa është tepër e madhe.");
+  const raw = await request.text();
+  if (Buffer.byteLength(raw) > MAX_JSON_SIZE) throw new Error("Kërkesa është tepër e madhe.");
+  const value = JSON.parse(raw || "{}");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Formati i kërkesës nuk është i vlefshëm.");
+  return value;
+}
+const addAudit = async (client, actorId, action, target, userId, requestId = null, detail = "", at = now()) => {
+  await client.query("INSERT INTO audit_log(actor_id,action,target,user_id,request_id,detail,at) VALUES($1,$2,$3,$4,$5,$6,$7)", [actorId, action, target, userId, requestId, detail, at]);
+};
+
+async function getStatus() {
+  const [row] = await query("SELECT EXISTS(SELECT 1 FROM users) AS has_users");
+  return json({ setupRequired: !row.has_users, setupTokenRequired: true, maxAttachmentSize: MAX_ATTACHMENT_SIZE, maxAttachmentMb: 4 });
+}
+async function getSnapshot(request) {
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
+  const user = auth.user;
+  const employeeFilter = user.role === "employee";
+  const rows = await query(`SELECT r.*, owner.display_name AS created_by, decider.display_name AS decided_by_name,
+      a.id AS attachment_id, a.original_name AS attachment_name, a.size AS attachment_size, a.created_at AS attachment_created_at,
+      (SELECT COUNT(*)::int FROM teams_calendar_sync tcs WHERE tcs.request_id=r.id AND tcs.status='synced') AS teams_synced,
+      (SELECT COUNT(*)::int FROM teams_calendar_sync tcs WHERE tcs.request_id=r.id) AS teams_total,
+      (SELECT COUNT(*)::int FROM teams_calendar_sync tcs WHERE tcs.request_id=r.id AND tcs.status='failed') AS teams_failed
+    FROM leave_requests r JOIN users owner ON owner.id=r.user_id LEFT JOIN users decider ON decider.id=r.decided_by
+    LEFT JOIN attachments a ON a.request_id=r.id ${employeeFilter ? "WHERE r.user_id=$1" : ""} ORDER BY r.created_at DESC`, employeeFilter ? [user.id] : []);
+  const users = user.role === "admin"
+    ? await query("SELECT * FROM users ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, id")
+    : [user];
+  const audits = user.role === "admin"
+    ? await query(`SELECT a.*, actor.display_name AS actor FROM audit_log a JOIN users actor ON actor.id=a.actor_id ORDER BY a.at DESC,a.id DESC LIMIT 500`)
+    : await query(`SELECT a.*, actor.display_name AS actor FROM audit_log a JOIN users actor ON actor.id=a.actor_id WHERE a.user_id=$1 ORDER BY a.at DESC,a.id DESC LIMIT 100`, [user.id]);
+  return json({ user: toUser(user), users: users.map(toUser), requests: rows.map(toRequest), audit: audits.map(toAudit), serverTime: now() });
+}
+
+async function setupAccounts(data) {
+  const expected = process.env.ILLYRICOM_SETUP_TOKEN || "";
+  const supplied = typeof data.setupToken === "string" ? data.setupToken : "";
+  const a = Buffer.from(expected), b = Buffer.from(supplied);
+  if (!expected || a.length !== b.length || !timingSafeEqual(a, b)) return fail(403, "Tokeni i konfigurimit nuk është i saktë.");
+  const passwords = data.passwords || {};
+  for (const [username] of ADMINS) if (typeof passwords[username] !== "string" || passwords[username].length < 10) return fail(400, `Vendos fjalëkalim me të paktën 10 karaktere për ${username}.`);
+  try {
+    await tx(async client => {
+      await client.query("SELECT pg_advisory_xact_lock(192004)");
+      const { rows } = await client.query("SELECT EXISTS(SELECT 1 FROM users) AS has_users");
+      if (rows[0].has_users) { const error = new Error("Konfigurimi fillestar është kryer tashmë."); error.status = 409; throw error; }
+      const stamp = now();
+      for (let i = 0; i < ADMINS.length; i++) {
+        const [username, name] = ADMINS[i];
+        await client.query("INSERT INTO users(id,username,display_name,role,password_hash,created_at) VALUES($1,$2,$3,'admin',$4,$5)", [`a${i + 1}`, username, name, makeHash(passwords[username]), stamp]);
+      }
+      for (const [id, username, name, i] of WORKERS.map((row, n) => [...row, n + 1])) {
+        await client.query("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES($1,$2,$3,'employee',$4,TRUE,$5)", [id, username, name, makeHash(`illyricome${i}`), stamp]);
+      }
+    });
+    return json({ ok: true, message: "Konfigurimi u ruajt. Tani mund të kyçesh." }, 201);
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Konfigurimi nuk u ruajt."); }
+}
+
+async function login(data) {
+  const username = String(data.username || "").trim().toLowerCase();
+  const password = data.password;
+  const [user] = await query("SELECT * FROM users WHERE username=$1 AND active=TRUE", [username]);
+  if (!user || typeof password !== "string" || !verifyHash(password, user.password_hash)) return fail(401, "Emri i përdoruesit ose fjalëkalimi nuk është i saktë.");
+  if (!["admin", "employee"].includes(data.portal) || user.role !== data.portal) return fail(403, "Kjo llogari nuk ka qasje në portalin e zgjedhur.");
+  const token = randomBytes(32).toString("base64url"), created = now(), expires = Math.floor(Date.now() / 1000) + SESSION_TTL;
+  await tx(async client => {
+    await client.query("INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES($1,$2,$3,$4)", [sha256(token), user.id, expires, created]);
+    await client.query("DELETE FROM sessions WHERE expires_at<$1", [Math.floor(Date.now() / 1000)]);
+  });
+  return json({ ok: true, role: user.role, mustChangePassword: Boolean(user.must_change_password), user: toUser(user) }, 200, { "Set-Cookie": setCookie(token) });
+}
+async function logout(request) {
+  const token = parseCookies(request.headers.get("cookie"))[COOKIE];
+  if (token) await query("DELETE FROM sessions WHERE token_hash=$1", [sha256(token)]);
+  return json({ ok: true }, 200, { "Set-Cookie": clearCookie });
+}
+async function changePassword(request, data) {
+  const auth = await requireUser(request, null, true);
+  if (auth.error) return auth.error;
+  const user = auth.user, current = data.currentPassword, next = data.newPassword;
+  if (typeof current !== "string" || !verifyHash(current, user.password_hash)) return fail(400, "Fjalëkalimi aktual nuk është i saktë.");
+  if (typeof next !== "string" || next.length < 10 || next.length > 128) return fail(400, "Fjalëkalimi i ri duhet të ketë 10–128 karaktere.");
+  if (current === next) return fail(400, "Fjalëkalimi i ri duhet të jetë ndryshe.");
+  const stamp = now();
+  await tx(async client => {
+    await client.query("UPDATE users SET password_hash=$1,must_change_password=FALSE WHERE id=$2", [makeHash(next), user.id]);
+    await addAudit(client, user.id, "ndryshoi", "fjalëkalimin", user.id, null, "", stamp);
+  });
+  const [updated] = await query("SELECT * FROM users WHERE id=$1", [user.id]);
+  return json({ ok: true, user: toUser(updated) });
+}
+
+function validDate(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+}
+async function createRequest(request, data) {
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
+  const user = auth.user, start = String(data.start || ""), end = String(data.end || ""), type = String(data.type || "").slice(0, 80), note = String(data.note || "").slice(0, 1000);
+  if (!validDate(start) || !validDate(end)) return fail(400, "Zgjidh data të vlefshme.");
+  if (end < start || start < new Date().toISOString().slice(0, 10) || !type) return fail(400, "Periudha ose lloji i pushimit nuk është i vlefshëm.");
+  const id = randomBytes(12).toString("base64url"), stamp = now();
+  try {
+    await tx(async client => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [user.id]);
+      const { rows } = await client.query(`SELECT 1 FROM leave_requests WHERE user_id=$1 AND status!='declined'
+        AND start_date<=$2 AND end_date>=$3 LIMIT 1`, [user.id, end, start]);
+      if (rows.length) { const error = new Error("Kjo periudhë përputhet me një kërkesë tjetër tënden."); error.status = 409; throw error; }
+      await client.query(`INSERT INTO leave_requests(id,user_id,type,start_date,end_date,note,status,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,'pending',$7)`, [id, user.id, type, start, end, note, stamp]);
+      await addAudit(client, user.id, "kërkoi", type, user.id, id, "", stamp);
+    });
+    return json({ ok: true, id }, 201);
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Kërkesa nuk u ruajt."); }
+}
+
+async function uploadAttachment(request, requestId) {
+  const auth = await requireUser(request, ["employee"]);
+  if (auth.error) return auth.error;
+  const length = Number(request.headers.get("content-length") || 0);
+  if (length > MAX_ATTACHMENT_SIZE + 64_000) return fail(413, "Skedari duhet të jetë deri në 4 MB.");
+  if (!(request.headers.get("content-type") || "").toLowerCase().startsWith("multipart/form-data;")) return fail(400, "Formati i dokumentit nuk është i vlefshëm.");
+  let file;
+  try { file = (await request.formData()).get("file"); } catch { return fail(400, "Formati i dokumentit nuk është i vlefshëm."); }
+  if (!file || typeof file.arrayBuffer !== "function" || !file.name) return fail(400, "Zgjidh një dokument për ngarkim.");
+  if (file.size > MAX_ATTACHMENT_SIZE) return fail(413, "Skedari duhet të jetë deri në 4 MB.");
+  if (!file.size) return fail(400, "Skedari është bosh.");
+  const name = String(file.name).replaceAll("\\", "/").split("/").at(-1).replace(/[\r\n\x00-\x1f]/g, "").slice(0, 180) || "dokument";
+  const extension = name.slice(name.lastIndexOf(".")).toLowerCase(), fileType = FILE_TYPES[extension];
+  const bytes = Buffer.from(await file.arrayBuffer());
+  if (!fileType || !fileType.valid(bytes)) return fail(400, "Lejohen vetëm dokumente PDF, JPG/JPEG ose PNG të vlefshme.");
+  if (!attachmentKey()) return fail(503, "Ruajtja e sigurt e dokumenteve nuk është gati.");
+  const id = randomBytes(18).toString("base64url"), storageName = `attachments/${randomBytes(24).toString("hex")}.bin`, stamp = now();
+  let stored = false;
+  try {
+    await tx(async client => {
+      const { rows } = await client.query("SELECT * FROM leave_requests WHERE id=$1 FOR UPDATE", [requestId]);
+      const leave = rows[0];
+      if (!leave) { const error = new Error("Kërkesa nuk u gjet."); error.status = 404; throw error; }
+      if (leave.user_id !== auth.user.id) { const error = new Error("Mund të bashkëngjitësh dokument vetëm te kërkesa jote."); error.status = 403; throw error; }
+      const existing = await client.query("SELECT 1 FROM attachments WHERE request_id=$1", [requestId]);
+      if (existing.rows.length) { const error = new Error("Kjo kërkesë tashmë ka një dokument."); error.status = 409; throw error; }
+      await blobStore().set(storageName, encryptFile(bytes), { metadata: { encrypted: "aes-256-gcm" }, onlyIfNew: true });
+      stored = true;
+      await client.query(`INSERT INTO attachments(id,request_id,uploader_id,original_name,content_type,size,storage_name,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [id, requestId, auth.user.id, name, fileType.mime, bytes.length, storageName, stamp]);
+      await addAudit(client, auth.user.id, "bashkëngjiti dokumentin", "dokumentin mbështetës", auth.user.id, requestId, "Dokumenti u ruajt privatisht.", stamp);
+    });
+    return json({ ok: true, id }, 201);
+  } catch (error) {
+    if (stored) await blobStore().delete(storageName).catch(() => {});
+    return fail(error.status || 500, error.status ? error.message : "Dokumenti nuk u ruajt. Provo përsëri.");
+  }
+}
+async function downloadAttachment(request, attachmentId) {
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
+  const [attachment] = await query(`SELECT a.*, r.user_id AS owner_id FROM attachments a
+    JOIN leave_requests r ON r.id=a.request_id WHERE a.id=$1`, [attachmentId]);
+  if (!attachment) return fail(404, "Dokumenti nuk u gjet.");
+  if (auth.user.role !== "admin" && attachment.owner_id !== auth.user.id) return fail(403, "Nuk ke leje ta shohësh këtë dokument.");
+  if (!attachmentKey()) return fail(503, "Çelësi i dokumenteve nuk është i disponueshëm.");
+  try {
+    const encrypted = await blobStore().get(attachment.storage_name, { type: "arrayBuffer", consistency: "strong" });
+    if (!encrypted) return fail(404, "Dokumenti nuk u gjet.");
+    const bytes = decryptFile(Buffer.from(encrypted));
+    const fallback = attachment.original_name.replace(/[^\x20-\x7E]/g, "").replace(/["\\]/g, "_").trim().slice(0, 100) || "dokument";
+    const disposition = `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(attachment.original_name)}`;
+    return response(bytes, 200, { "Content-Type": attachment.content_type, "Content-Length": String(bytes.length), "Content-Disposition": disposition });
+  } catch { return fail(500, "Dokumenti nuk mund të lexohet. Kontrollo çelësin e ruajtur."); }
+}
+
+async function decide(request, requestId, data) {
+  const auth = await requireUser(request, ["admin"]);
+  if (auth.error) return auth.error;
+  const admin = auth.user, decision = data.status;
+  if (!["approved", "declined"].includes(decision)) return fail(400, "Zgjidh mirato ose refuzo.");
+  const comment = String(data.comment || "").slice(0, 1000), stamp = now();
+  try {
+    await tx(async client => {
+      const { rows } = await client.query("SELECT * FROM leave_requests WHERE id=$1 FOR UPDATE", [requestId]);
+      const req = rows[0];
+      if (!req) { const error = new Error("Kërkesa nuk u gjet."); error.status = 404; throw error; }
+      if (req.status !== "pending") { const error = new Error("Kjo kërkesë është shqyrtuar tashmë."); error.status = 409; throw error; }
+      if (req.user_id === admin.id) { const error = new Error("Nuk mund ta vendosësh vetë kërkesën tënde."); error.status = 403; throw error; }
+      const verb = decision === "approved" ? "miratoi" : "refuzoi";
+      const result = await client.query("UPDATE leave_requests SET status=$1,decided_at=$2,decided_by=$3,admin_comment=$4 WHERE id=$5 AND status='pending'", [decision, stamp, admin.id, comment, requestId]);
+      if (result.rowCount !== 1) { const error = new Error("Kjo kërkesë është shqyrtuar tashmë."); error.status = 409; throw error; }
+      await addAudit(client, admin.id, verb, req.type, req.user_id, requestId, comment, stamp);
+    });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Vendimi nuk u ruajt."); }
+  const teamsSync = decision === "approved" ? await syncTeamsCalendar(requestId, admin.id) : null;
+  return json({ ok: true, teamsSync });
+}
+async function retryTeamsSync(request, requestId) {
+  const auth = await requireUser(request, ["admin"]);
+  if (auth.error) return auth.error;
+  const [req] = await query("SELECT status,end_date FROM leave_requests WHERE id=$1", [requestId]);
+  if (!req) return fail(404, "Kërkesa nuk u gjet.");
+  if (req.status !== "approved") return fail(409, "Në Teams sinkronizohen vetëm pushimet e miratuara.");
+  if (req.end_date < new Date().toISOString().slice(0, 10)) return fail(409, "Në Teams sinkronizohen vetëm pushimet aktuale ose të ardhshme.");
+  return json({ ok: true, teamsSync: await syncTeamsCalendar(requestId, auth.user.id) });
+}
+
+async function createUser(request, data) {
+  const auth = await requireUser(request, ["admin"]);
+  if (auth.error) return auth.error;
+  const admin = auth.user, name = String(data.name || "").trim().slice(0, 100);
+  if (!name) return fail(400, "Plotëso emrin e punëtorit.");
+  try {
+    const created = await tx(async client => {
+      await client.query("SELECT pg_advisory_xact_lock(192005)");
+      const { rows } = await client.query("SELECT COUNT(*)::int AS count FROM users WHERE role='employee'");
+      const number = Number(rows[0].count) + 1;
+      let username = name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[ëË]/g, "e").replace(/[çÇ]/g, "c").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28);
+      if (!username) { const error = new Error("Emri duhet të përmbajë shkronja ose numra për username-in."); error.status = 400; throw error; }
+      const exists = await client.query("SELECT 1 FROM users WHERE username=$1", [username]);
+      if (exists.rows.length) username = `${username}-e${number}`;
+      const id = `u_${randomBytes(8).toString("hex")}`, stamp = now();
+      await client.query(`INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at)
+        VALUES($1,$2,$3,'employee',$4,TRUE,$5)`, [id, username, name, makeHash(`illyricome${number}`), stamp]);
+      await addAudit(client, admin.id, "shtoi punëtorin", name, id, null, "", stamp);
+      return { id, username, password: `illyricome${number}` };
+    });
+    return json({ ok: true, ...created }, 201);
+  } catch (error) { return fail(error.status || (error.code === "23505" ? 409 : 500), error.status ? error.message : "Nuk u krijua llogaria."); }
+}
+async function updateUser(request, userId, data) {
+  const auth = await requireUser(request, ["admin"]);
+  if (auth.error) return auth.error;
+  const name = String(data.name || "").trim().slice(0, 100);
+  if (!name) return fail(400, "Emri nuk mund të jetë bosh.");
+  try {
+    const outcome = await tx(async client => {
+      const { rows } = await client.query("SELECT * FROM users WHERE id=$1 AND role='employee' FOR UPDATE", [userId]);
+      const target = rows[0];
+      if (!target) { const error = new Error("Punëtori nuk u gjet."); error.status = 404; throw error; }
+      if (target.display_name !== name) {
+        const stamp = now();
+        await client.query("UPDATE users SET display_name=$1 WHERE id=$2", [name, userId]);
+        await addAudit(client, auth.user.id, "ndryshoi emrin e punëtorit", name, userId, null, `nga ${target.display_name} në ${name}`, stamp);
+      }
+      return true;
+    });
+    return json({ ok: outcome });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Emri nuk u ruajt."); }
+}
+async function setUserActive(request, userId, active) {
+  const auth = await requireUser(request, ["admin"]);
+  if (auth.error) return auth.error;
+  try {
+    await tx(async client => {
+      const { rows } = await client.query("SELECT * FROM users WHERE id=$1 AND role='employee' FOR UPDATE", [userId]);
+      const target = rows[0];
+      if (!target) { const error = new Error("Punëtori nuk u gjet."); error.status = 404; throw error; }
+      if (Boolean(target.active) === active) return;
+      const stamp = now(), action = active ? "riaktivizoi llogarinë" : "çaktivizoi llogarinë";
+      await client.query("UPDATE users SET active=$1 WHERE id=$2", [active, userId]);
+      if (!active) await client.query("DELETE FROM sessions WHERE user_id=$1", [userId]);
+      await addAudit(client, auth.user.id, action, target.display_name, userId, null, active ? "Qasja u rikthye." : "Qasja u hoq; historiku u ruajt.", stamp);
+    });
+    return json({ ok: true });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Ndryshimi i llogarisë dështoi."); }
+}
+
+function pathFor(request) {
+  const path = new URL(request.url).pathname;
+  return path.replace(/^\/.netlify\/functions\/api(?=\/|$)/, "") || "/";
+}
+
+export default async function handler(request) {
+  const path = pathFor(request), method = request.method.toUpperCase();
+  try {
+    if (path === "/api/status" && method === "GET") return await getStatus();
+    if (path === "/api/me" && method === "GET") {
+      const user = await currentUser(request);
+      return user ? json({ user: toUser(user) }) : fail(401, "Nuk je i kyçur.");
+    }
+    if (path === "/api/snapshot" && method === "GET") return await getSnapshot(request);
+    if (path.startsWith("/api/attachments/") && method === "GET") return await downloadAttachment(request, decodeURIComponent(path.split("/").at(-1)));
+    if (method === "POST" && path.startsWith("/api/requests/") && path.endsWith("/attachment")) {
+      const id = decodeURIComponent(path.split("/")[3] || "");
+      if (!id) return fail(404, "Kërkesa nuk u gjet.");
+      const originError = checkOrigin(request); return originError || await uploadAttachment(request, id);
+    }
+    if (["POST", "PATCH"].includes(method)) {
+      const originError = checkOrigin(request); if (originError) return originError;
+      let data;
+      try { data = await readJson(request); } catch (error) { return fail(400, error instanceof SyntaxError ? "Formati i kërkesës nuk është i vlefshëm." : error.message); }
+      if (method === "POST" && path === "/api/setup") return await setupAccounts(data);
+      if (method === "POST" && path === "/api/login") return await login(data);
+      if (method === "POST" && path === "/api/logout") return await logout(request);
+      if (method === "POST" && path === "/api/password") return await changePassword(request, data);
+      if (method === "POST" && path === "/api/requests") return await createRequest(request, data);
+      const decision = path.match(/^\/api\/requests\/([^/]+)\/decision$/);
+      if (method === "POST" && decision) return await decide(request, decodeURIComponent(decision[1]), data);
+      const teams = path.match(/^\/api\/requests\/([^/]+)\/teams-sync$/);
+      if (method === "POST" && teams) return await retryTeamsSync(request, decodeURIComponent(teams[1]));
+      if (method === "POST" && path === "/api/users") return await createUser(request, data);
+      const userStatus = path.match(/^\/api\/users\/([^/]+)\/(deactivate|restore)$/);
+      if (method === "POST" && userStatus) return await setUserActive(request, decodeURIComponent(userStatus[1]), userStatus[2] === "restore");
+      const userUpdate = path.match(/^\/api\/users\/([^/]+)$/);
+      if (method === "PATCH" && userUpdate) return await updateUser(request, decodeURIComponent(userUpdate[1]), data);
+    }
+    return fail(404, "Kërkesa nuk u gjet.");
+  } catch (error) {
+    console.error("IllyriCom API error:", error?.name || "Error", error?.message || "unknown");
+    if (error?.message === "attachment_key_missing") return fail(503, "Çelësi i dokumenteve nuk është i konfiguruar në Netlify.");
+    return fail(500, "Kërkesa nuk u përfundua. Kontrollo konfigurimin e backend-it dhe provo përsëri.");
+  }
+}

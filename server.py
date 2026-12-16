@@ -23,14 +23,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from uuid import NAMESPACE_URL, uuid5
 
 from cryptography.fernet import Fernet, InvalidToken
-import psycopg
-from psycopg.rows import tuple_row
 from fastapi import FastAPI, Request
 from starlette.responses import Response
 from vercel.headers import set_headers as set_vercel_headers
 
 ROOT = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("ILLYRICOM_DATA_DIR", str(ROOT / "data"))).expanduser()
+DATA = ROOT / "data"
 DB_PATH = DATA / "illyricom.sqlite3"
 ATTACHMENTS_PATH = DATA / "attachments"
 ATTACHMENT_KEY_PATH = DATA / ".attachment.key"
@@ -66,7 +64,7 @@ def attachment_cipher() -> Fernet | None:
         return Fernet(configured_key.encode("ascii"))
     if IS_VERCEL:
         return None
-    DATA.mkdir(parents=True, exist_ok=True)
+    DATA.mkdir(exist_ok=True)
     if ATTACHMENT_KEY_PATH.exists():
         key = ATTACHMENT_KEY_PATH.read_bytes().strip()
     else:
@@ -160,6 +158,9 @@ class PostgresConnection:
 def connect():
     database_url = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
     if database_url:
+        import psycopg
+        from psycopg.rows import tuple_row
+
         return PostgresConnection(psycopg.connect(database_url, connect_timeout=8, row_factory=tuple_row))
     if IS_VERCEL:
         raise RuntimeError("DATABASE_URL nuk është konfiguruar.")
@@ -281,7 +282,7 @@ def init_db() -> None:
             ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password SMALLINT NOT NULL DEFAULT 0;
             """)
         return
-    DATA.mkdir(parents=True, exist_ok=True)
+    DATA.mkdir(exist_ok=True)
     with connect() as con:
         con.execute("PRAGMA journal_mode = WAL")
         con.executescript("""
