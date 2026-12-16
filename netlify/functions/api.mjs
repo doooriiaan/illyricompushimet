@@ -6,6 +6,7 @@ const COOKIE = "illyricom_session";
 const SESSION_TTL = 12 * 60 * 60;
 const MAX_JSON_SIZE = 1_000_000;
 const MAX_ATTACHMENT_SIZE = 4 * 1024 * 1024;
+const MAX_PROFILE_PHOTO_SIZE = 2 * 1024 * 1024;
 const GRAPH_API = "https://graph.microsoft.com/v1.0";
 const ADMINS = [["arditi", "Arditi"], ["orgesa", "Orgesa"], ["altrim", "Altrim"], ["hajdin", "Hajdin"]];
 const WORKER_PASSWORD_PREFIX = (process.env.ILLYRICOM_WORKER_PASSWORD_PREFIX || "").trim();
@@ -61,13 +62,15 @@ const parseCookies = header => Object.fromEntries((header || "").split(";").map(
 }));
 const setCookie = token => `${COOKIE}=${token}; Path=/; Max-Age=${SESSION_TTL}; HttpOnly; SameSite=Strict; Secure`;
 const clearCookie = `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure`;
-const toUser = row => ({ id: row.id, username: row.username, name: row.display_name, role: row.role, active: Boolean(row.active), mustChangePassword: Boolean(row.must_change_password) });
+const toUser = row => ({ id: row.id, username: row.username, name: row.display_name, role: row.role, active: Boolean(row.active), mustChangePassword: Boolean(row.must_change_password), photoUpdatedAt: row.profile_photo_updated_at || null });
 const toRequest = row => ({
   id: row.id, userId: row.user_id, type: row.type, start: row.start_date, end: row.end_date, note: row.note,
   status: row.status, createdAt: row.created_at, createdBy: row.created_by, decidedAt: row.decided_at,
   decidedBy: row.decided_by_name, adminComment: row.admin_comment,
   attachment: row.attachment_id ? { id: row.attachment_id, name: row.attachment_name, size: Number(row.attachment_size), createdAt: row.attachment_created_at } : null,
   teamsSynced: Number(row.teams_synced || 0), teamsTotal: Number(row.teams_total || 0), teamsFailed: Number(row.teams_failed || 0),
+  halfDayPeriod: row.half_day_period || null,
+  change: row.change_id ? { id: row.change_id, action: row.change_action, start: row.change_start_date, end: row.change_end_date, type: row.change_type, note: row.change_note, halfDayPeriod: row.change_half_day_period, status: row.change_status, createdAt: row.change_created_at, decidedAt: row.change_decided_at, decidedBy: row.change_decided_by_name, adminComment: row.change_admin_comment } : null,
 });
 const toAudit = row => ({ id: String(row.id), actor: row.actor, action: row.action, target: row.target, userId: row.user_id, requestId: row.request_id, detail: row.detail, at: row.at });
 const attachmentKey = () => {
@@ -124,21 +127,77 @@ async function graphToken(config) {
 }
 
 async function createTeamsEvent(mailbox, requestInfo, token, timeZone) {
-  const start = new Date(`${requestInfo.start}T00:00:00Z`);
-  const end = new Date(`${requestInfo.end}T00:00:00Z`);
-  end.setUTCDate(end.getUTCDate() + 1);
   const transactionId = uuid5(`illyricom-leave:${requestInfo.id}:${mailbox}`);
   const graphMailbox = encodeURIComponent(mailbox).replace(/%40/gi, "@");
   const url = `${GRAPH_API}/users/${graphMailbox}/events`;
+  let eventStart, eventEnd, isAllDay;
+  if (requestInfo.halfDayPeriod) {
+    eventStart = { dateTime: `${requestInfo.start}T${requestInfo.halfDayPeriod === "morning" ? "08:00:00" : "12:00:00"}`, timeZone };
+    eventEnd = { dateTime: `${requestInfo.start}T${requestInfo.halfDayPeriod === "morning" ? "12:00:00" : "16:00:00"}`, timeZone };
+    isAllDay = false;
+  } else {
+    const end = new Date(`${requestInfo.end}T00:00:00Z`);
+    end.setUTCDate(end.getUTCDate() + 1);
+    eventStart = { dateTime: `${requestInfo.start}T00:00:00`, timeZone };
+    eventEnd = { dateTime: `${end.toISOString().slice(0, 10)}T00:00:00`, timeZone };
+    isAllDay = true;
+  }
   try {
     const res = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ subject: `${requestInfo.name} — Pushim`, body: { contentType: "text", content: "Pushim i miratuar në ILLYRICOM." },
-        start: { dateTime: `${requestInfo.start}T00:00:00`, timeZone }, end: { dateTime: `${end.toISOString().slice(0, 10)}T00:00:00`, timeZone },
-        isAllDay: true, showAs: "free", isReminderOn: false, transactionId }), signal: AbortSignal.timeout(15_000) });
+        start: eventStart, end: eventEnd, isAllDay, showAs: "free", isReminderOn: false, transactionId }), signal: AbortSignal.timeout(15_000) });
     if (!res.ok) return ["", `event_http_${res.status}`];
     const result = await res.json();
     return result.id ? [result.id, ""] : ["", "event_invalid_response"];
   } catch { return ["", "event_network_error"]; }
+}
+
+async function updateTeamsCalendar(requestId, actorId) {
+  const config = getTeamsConfig();
+  if (!config) return { configured: false, synced: 0, total: 0, failed: 0 };
+  const [req] = await query("SELECT r.*,u.display_name FROM leave_requests r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.status='approved'", [requestId]);
+  if (!req) return { configured: true, synced: 0, total: 0, failed: 0 };
+  const rows = await query("SELECT * FROM teams_calendar_sync WHERE request_id=$1 AND status='synced'", [requestId]);
+  if (!rows.length) return syncTeamsCalendar(requestId, actorId);
+  let token;
+  try { token = await graphToken(config); } catch { return { configured: true, synced: 0, total: rows.length, failed: rows.length }; }
+  const stamp = now();
+  const results = await Promise.all(rows.map(async row => {
+    try {
+      const mailbox = encodeURIComponent(row.mailbox).replace(/%40/gi, "@");
+      const eventUrl = `${GRAPH_API}/users/${mailbox}/events/${encodeURIComponent(row.event_id)}`;
+      let start, end, isAllDay;
+      if (req.half_day_period) {
+        start = { dateTime: `${req.start_date}T${req.half_day_period === "morning" ? "08:00:00" : "12:00:00"}`, timeZone: config.timeZone };
+        end = { dateTime: `${req.start_date}T${req.half_day_period === "morning" ? "12:00:00" : "16:00:00"}`, timeZone: config.timeZone }; isAllDay = false;
+      } else {
+        const last = new Date(`${req.end_date}T00:00:00Z`); last.setUTCDate(last.getUTCDate()+1);
+        start = { dateTime: `${req.start_date}T00:00:00`, timeZone: config.timeZone }; end = { dateTime: `${last.toISOString().slice(0,10)}T00:00:00`, timeZone: config.timeZone }; isAllDay = true;
+      }
+      const res = await fetch(eventUrl,{method:"PATCH",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},body:JSON.stringify({subject:`${req.display_name} — Pushim`,start,end,isAllDay}),signal:AbortSignal.timeout(15_000)});
+      return [row, res.ok, res.ok ? "" : `event_http_${res.status}`];
+    } catch { return [row,false,"event_network_error"]; }
+  }));
+  await tx(async client=>{
+    for(const [row,ok,error] of results) await client.query("UPDATE teams_calendar_sync SET status=$1,error_code=$2,updated_at=$3 WHERE request_id=$4 AND mailbox=$5",[ok?"synced":"failed",error,stamp,requestId,row.mailbox]);
+    await addAudit(client,actorId,"përditësoi","kalendarët e Teams",req.user_id,requestId,`Pushimi u përditësua në ${results.filter(x=>x[1]).length} nga ${rows.length} kalendarë.`,stamp);
+  });
+  const synced=results.filter(x=>x[1]).length;
+  return {configured:true,synced,total:rows.length,failed:rows.length-synced};
+}
+async function removeTeamsCalendarEvents(requestId, actorId) {
+  const config=getTeamsConfig();
+  if(!config)return {configured:false,synced:0,total:0,failed:0};
+  const [req]=await query("SELECT user_id FROM leave_requests WHERE id=$1",[requestId]);
+  const rows=await query("SELECT * FROM teams_calendar_sync WHERE request_id=$1 AND status='synced'",[requestId]);
+  if(!rows.length)return {configured:true,synced:0,total:0,failed:0};
+  let token;
+  try{token=await graphToken(config);}catch{return {configured:true,synced:0,total:rows.length,failed:rows.length};}
+  const results=await Promise.all(rows.map(async row=>{try{const mailbox=encodeURIComponent(row.mailbox).replace(/%40/gi,"@");const res=await fetch(`${GRAPH_API}/users/${mailbox}/events/${encodeURIComponent(row.event_id)}`,{method:"DELETE",headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15_000)});return [row,res.ok||res.status===404,res.ok||res.status===404?"":`event_http_${res.status}`];}catch{return [row,false,"event_network_error"];}}));
+  const stamp=now();
+  await tx(async client=>{for(const [row,ok,error] of results)await client.query("UPDATE teams_calendar_sync SET status=$1,error_code=$2,updated_at=$3 WHERE request_id=$4 AND mailbox=$5",[ok?"deleted":"failed",error,stamp,requestId,row.mailbox]);await addAudit(client,actorId,"përditësoi","kalendarët e Teams",req?.user_id||actorId,requestId,`Anulimi u reflektua në ${results.filter(x=>x[1]).length} nga ${rows.length} kalendarë.`,stamp);});
+  const synced=results.filter(x=>x[1]).length;
+  return {configured:true,synced,total:rows.length,failed:rows.length-synced};
 }
 
 async function syncTeamsCalendar(requestId, actorId) {
@@ -152,7 +211,7 @@ async function syncTeamsCalendar(requestId, actorId) {
   const targets = config.mailboxes.filter(mailbox => !existing.has(mailbox) || existing.get(mailbox).status !== "synced");
   let counts;
   if (targets.length) {
-    const info = { id: requestId, name: req.display_name, start: req.start_date, end: req.end_date };
+    const info = { id: requestId, name: req.display_name, start: req.start_date, end: req.end_date, halfDayPeriod: req.half_day_period || null };
     let results;
     try {
       const token = await graphToken(config);
@@ -228,9 +287,16 @@ async function getSnapshot(request) {
       a.id AS attachment_id, a.original_name AS attachment_name, a.size AS attachment_size, a.created_at AS attachment_created_at,
       (SELECT COUNT(*)::int FROM teams_calendar_sync tcs WHERE tcs.request_id=r.id AND tcs.status='synced') AS teams_synced,
       (SELECT COUNT(*)::int FROM teams_calendar_sync tcs WHERE tcs.request_id=r.id) AS teams_total,
-      (SELECT COUNT(*)::int FROM teams_calendar_sync tcs WHERE tcs.request_id=r.id AND tcs.status='failed') AS teams_failed
+      (SELECT COUNT(*)::int FROM teams_calendar_sync tcs WHERE tcs.request_id=r.id AND tcs.status='failed') AS teams_failed,
+      lc.id AS change_id, lc.action AS change_action, lc.new_start_date AS change_start_date, lc.new_end_date AS change_end_date,
+      lc.new_type AS change_type, lc.new_note AS change_note, lc.new_half_day_period AS change_half_day_period,
+      lc.status AS change_status, lc.created_at AS change_created_at, lc.decided_at AS change_decided_at,
+      change_decider.display_name AS change_decided_by_name, lc.admin_comment AS change_admin_comment
     FROM leave_requests r JOIN users owner ON owner.id=r.user_id LEFT JOIN users decider ON decider.id=r.decided_by
-    LEFT JOIN attachments a ON a.request_id=r.id ${employeeFilter ? "WHERE r.user_id=$1" : ""} ORDER BY r.created_at DESC`, employeeFilter ? [user.id] : []);
+    LEFT JOIN attachments a ON a.request_id=r.id
+    LEFT JOIN LATERAL (SELECT c.* FROM leave_change_requests c WHERE c.request_id=r.id ORDER BY c.created_at DESC LIMIT 1) lc ON TRUE
+    LEFT JOIN users change_decider ON change_decider.id=lc.decided_by
+    ${employeeFilter ? "WHERE r.user_id=$1" : ""} ORDER BY r.created_at DESC`, employeeFilter ? [user.id] : []);
   const users = user.role === "admin"
     ? await query("SELECT * FROM users ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, id")
     : [user];
@@ -307,21 +373,127 @@ async function createRequest(request, data) {
   const auth = await requireUser(request);
   if (auth.error) return auth.error;
   const user = auth.user, start = String(data.start || ""), end = String(data.end || ""), type = String(data.type || "").slice(0, 80), note = String(data.note || "").slice(0, 1000);
+  const halfDayPeriod = data.halfDayPeriod === "morning" || data.halfDayPeriod === "afternoon" ? data.halfDayPeriod : null;
   if (!validDate(start) || !validDate(end)) return fail(400, "Zgjidh data të vlefshme.");
-  if (end < start || start < new Date().toISOString().slice(0, 10) || !type) return fail(400, "Periudha ose lloji i pushimit nuk është i vlefshëm.");
+  if (end < start || start < new Date().toISOString().slice(0, 10) || !type || (data.halfDayPeriod && !halfDayPeriod) || (halfDayPeriod && start !== end)) return fail(400, "Periudha ose lloji i pushimit nuk është i vlefshëm.");
   const id = randomBytes(12).toString("base64url"), stamp = now();
   try {
     await tx(async client => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [user.id]);
-      const { rows } = await client.query(`SELECT 1 FROM leave_requests WHERE user_id=$1 AND status!='declined'
+      const { rows } = await client.query(`SELECT 1 FROM leave_requests WHERE user_id=$1 AND status NOT IN ('declined','cancelled')
         AND start_date<=$2 AND end_date>=$3 LIMIT 1`, [user.id, end, start]);
       if (rows.length) { const error = new Error("Kjo periudhë përputhet me një kërkesë tjetër tënden."); error.status = 409; throw error; }
-      await client.query(`INSERT INTO leave_requests(id,user_id,type,start_date,end_date,note,status,created_at)
-        VALUES($1,$2,$3,$4,$5,$6,'pending',$7)`, [id, user.id, type, start, end, note, stamp]);
+      await client.query(`INSERT INTO leave_requests(id,user_id,type,start_date,end_date,note,status,created_at,half_day_period)
+        VALUES($1,$2,$3,$4,$5,$6,'pending',$7,$8)`, [id, user.id, type, start, end, note, stamp, halfDayPeriod]);
       await addAudit(client, user.id, "kërkoi", type, user.id, id, "", stamp);
     });
     return json({ ok: true, id }, 201);
   } catch (error) { return fail(error.status || 500, error.status ? error.message : "Kërkesa nuk u ruajt."); }
+}
+
+function validLeaveFields(data) {
+  const start = String(data.start || ""), end = String(data.end || ""), type = String(data.type || "").trim().slice(0, 80), note = String(data.note || "").slice(0, 1000);
+  const halfDayPeriod = data.halfDayPeriod === "morning" || data.halfDayPeriod === "afternoon" ? data.halfDayPeriod : null;
+  if (!validDate(start) || !validDate(end) || end < start || start < new Date().toISOString().slice(0, 10) || !type || (data.halfDayPeriod && !halfDayPeriod) || (halfDayPeriod && start !== end)) return null;
+  return { start, end, type, note, halfDayPeriod };
+}
+async function editPendingRequest(request, requestId, data) {
+  const auth = await requireUser(request, ["employee"]);
+  if (auth.error) return auth.error;
+  const fields = validLeaveFields(data);
+  if (!fields) return fail(400, "Kontrollo datat, llojin dhe zgjedhjen e gjysmëditës.");
+  try {
+    await tx(async client => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [auth.user.id]);
+      const { rows } = await client.query("SELECT * FROM leave_requests WHERE id=$1 FOR UPDATE", [requestId]);
+      const req = rows[0];
+      if (!req) { const error = new Error("Kërkesa nuk u gjet."); error.status = 404; throw error; }
+      if (req.user_id !== auth.user.id) { const error = new Error("Mund të ndryshosh vetëm kërkesën tënde."); error.status = 403; throw error; }
+      if (req.status !== "pending") { const error = new Error("Vetëm kërkesa në pritje mund të ndryshohet drejtpërdrejt."); error.status = 409; throw error; }
+      const overlap = await client.query(`SELECT 1 FROM leave_requests WHERE user_id=$1 AND id<>$2 AND status NOT IN ('declined','cancelled') AND start_date<=$3 AND end_date>=$4 LIMIT 1`, [auth.user.id, requestId, fields.end, fields.start]);
+      if (overlap.rows.length) { const error = new Error("Kjo periudhë përputhet me një kërkesë tjetër tënden."); error.status = 409; throw error; }
+      const stamp = now();
+      await client.query("UPDATE leave_requests SET type=$1,start_date=$2,end_date=$3,note=$4,half_day_period=$5 WHERE id=$6", [fields.type, fields.start, fields.end, fields.note, fields.halfDayPeriod, requestId]);
+      await addAudit(client, auth.user.id, "ndryshoi kërkesën", fields.type, auth.user.id, requestId, "Kërkesa në pritje u përditësua.", stamp);
+    });
+    return json({ ok: true });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Ndryshimi nuk u ruajt."); }
+}
+async function cancelPendingRequest(request, requestId) {
+  const auth = await requireUser(request, ["employee"]);
+  if (auth.error) return auth.error;
+  try {
+    await tx(async client => {
+      const { rows } = await client.query("SELECT * FROM leave_requests WHERE id=$1 FOR UPDATE", [requestId]);
+      const req = rows[0];
+      if (!req) { const error = new Error("Kërkesa nuk u gjet."); error.status = 404; throw error; }
+      if (req.user_id !== auth.user.id) { const error = new Error("Mund të anulosh vetëm kërkesën tënde."); error.status = 403; throw error; }
+      if (req.status !== "pending") { const error = new Error("Kërkesa nuk është më në pritje."); error.status = 409; throw error; }
+      const stamp = now();
+      await client.query("UPDATE leave_requests SET status='cancelled',decided_at=$1,decided_by=$2,admin_comment='Tërhequr nga punëtori.' WHERE id=$3", [stamp, auth.user.id, requestId]);
+      await addAudit(client, auth.user.id, "tërhoqi", req.type, auth.user.id, requestId, "Kërkesa në pritje u anulua nga punëtori.", stamp);
+    });
+    return json({ ok: true });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Kërkesa nuk u anulua."); }
+}
+async function requestApprovedChange(request, requestId, data) {
+  const auth = await requireUser(request, ["employee"]);
+  if (auth.error) return auth.error;
+  const action = data.action;
+  if (!["edit", "cancel"].includes(action)) return fail(400, "Zgjidh ndryshim ose anulim.");
+  const fields = action === "edit" ? validLeaveFields(data) : null;
+  if (action === "edit" && !fields) return fail(400, "Kontrollo datat, llojin dhe zgjedhjen e gjysmëditës.");
+  try {
+    await tx(async client => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [auth.user.id]);
+      const { rows } = await client.query("SELECT * FROM leave_requests WHERE id=$1 FOR UPDATE", [requestId]);
+      const req = rows[0];
+      if (!req) { const error = new Error("Kërkesa nuk u gjet."); error.status = 404; throw error; }
+      if (req.user_id !== auth.user.id) { const error = new Error("Mund të ndryshosh vetëm pushimin tënd."); error.status = 403; throw error; }
+      if (req.status !== "approved") { const error = new Error("Vetëm pushimi i miratuar mund të dërgohet për ndryshim."); error.status = 409; throw error; }
+      const pending = await client.query("SELECT 1 FROM leave_change_requests WHERE request_id=$1 AND status='pending'", [requestId]);
+      if (pending.rows.length) { const error = new Error("Ky pushim tashmë ka kërkesë ndryshimi në pritje."); error.status = 409; throw error; }
+      if (action === "edit") {
+        const overlap = await client.query(`SELECT 1 FROM leave_requests WHERE user_id=$1 AND id<>$2 AND status NOT IN ('declined','cancelled') AND start_date<=$3 AND end_date>=$4 LIMIT 1`, [auth.user.id, requestId, fields.end, fields.start]);
+        if (overlap.rows.length) { const error = new Error("Kjo periudhë përputhet me një kërkesë tjetër tënden."); error.status = 409; throw error; }
+      }
+      const id = randomBytes(12).toString("base64url"), stamp = now();
+      await client.query(`INSERT INTO leave_change_requests(id,request_id,user_id,action,new_start_date,new_end_date,new_type,new_note,new_half_day_period,status,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10)`, [id, requestId, auth.user.id, action, fields?.start || null, fields?.end || null, fields?.type || null, fields?.note || null, fields?.halfDayPeriod || null, stamp]);
+      await addAudit(client, auth.user.id, action === "cancel" ? "kërkoi anulimin e pushimit" : "kërkoi ndryshimin e pushimit", req.type, auth.user.id, requestId, "Kërkesa u dërgua te administratorët për miratim.", stamp);
+    });
+    return json({ ok: true });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Kërkesa për ndryshim nuk u ruajt."); }
+}
+async function decideApprovedChange(request, requestId, data) {
+  const auth = await requireUser(request, ["admin"]);
+  if (auth.error) return auth.error;
+  const decision = data.status;
+  if (!["approved", "declined"].includes(decision)) return fail(400, "Zgjidh mirato ose refuzo.");
+  const comment = String(data.comment || "").slice(0, 1000), stamp = now();
+  let appliedChangeAction = null;
+  try {
+    await tx(async client => {
+      const { rows } = await client.query("SELECT r.*,c.id AS change_id,c.action,c.new_start_date,c.new_end_date,c.new_type,c.new_note,c.new_half_day_period,c.status AS change_status FROM leave_requests r JOIN leave_change_requests c ON c.request_id=r.id WHERE r.id=$1 AND c.status='pending' FOR UPDATE OF r,c", [requestId]);
+      const change = rows[0];
+      if (!change) { const error = new Error("Kërkesa e ndryshimit nuk gjendet ose është shqyrtuar."); error.status = 409; throw error; }
+      if (change.user_id === auth.user.id) { const error = new Error("Nuk mund ta vendosësh vetë kërkesën tënde."); error.status = 403; throw error; }
+      appliedChangeAction = change.action;
+      await client.query("UPDATE leave_change_requests SET status=$1,decided_at=$2,decided_by=$3,admin_comment=$4 WHERE id=$5", [decision, stamp, auth.user.id, comment, change.change_id]);
+      if (decision === "approved" && change.action === "cancel") {
+        await client.query("UPDATE leave_requests SET status='cancelled',decided_at=$1,decided_by=$2,admin_comment=$3 WHERE id=$4", [stamp, auth.user.id, comment || "Anulimi u miratua.", requestId]);
+      } else if (decision === "approved" && change.action === "edit") {
+        const overlap = await client.query(`SELECT 1 FROM leave_requests WHERE user_id=$1 AND id<>$2 AND status NOT IN ('declined','cancelled') AND start_date<=$3 AND end_date>=$4 LIMIT 1`, [change.user_id, requestId, change.new_end_date, change.new_start_date]);
+        if (overlap.rows.length) { const error = new Error("Ndryshimi nuk mund të miratohet, sepse datat përputhen me një pushim tjetër."); error.status = 409; throw error; }
+        await client.query("UPDATE leave_requests SET type=$1,start_date=$2,end_date=$3,note=$4,half_day_period=$5,decided_at=$6,decided_by=$7,admin_comment=$8 WHERE id=$9", [change.new_type, change.new_start_date, change.new_end_date, change.new_note, change.new_half_day_period, stamp, auth.user.id, comment, requestId]);
+      }
+      const action = change.action === "cancel" ? (decision === "approved" ? "miratoi anulimin e pushimit" : "refuzoi anulimin e pushimit") : (decision === "approved" ? "miratoi ndryshimin e pushimit" : "refuzoi ndryshimin e pushimit");
+      await addAudit(client, auth.user.id, action, change.new_type || change.type, change.user_id, requestId, comment, stamp);
+    });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Vendimi nuk u ruajt."); }
+  const [req] = await query("SELECT status FROM leave_requests WHERE id=$1", [requestId]);
+  const teamsSync = decision !== "approved" ? null : appliedChangeAction === "cancel" ? await removeTeamsCalendarEvents(requestId, auth.user.id) : appliedChangeAction === "edit" ? await updateTeamsCalendar(requestId, auth.user.id) : (req?.status === "approved" ? await syncTeamsCalendar(requestId, auth.user.id) : null);
+  return json({ ok: true, teamsSync });
 }
 
 async function uploadAttachment(request, requestId) {
@@ -456,6 +628,72 @@ async function updateUser(request, userId, data) {
     return json({ ok: outcome });
   } catch (error) { return fail(error.status || 500, error.status ? error.message : "Emri nuk u ruajt."); }
 }
+async function updateMyProfile(request, data) {
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
+  const name = String(data.name || "").trim().slice(0, 100);
+  if (!name) return fail(400, "Emri nuk mund të jetë bosh.");
+  try {
+    await tx(async client => {
+      const { rows } = await client.query("SELECT display_name FROM users WHERE id=$1 FOR UPDATE", [auth.user.id]);
+      const oldName = rows[0]?.display_name;
+      if (!oldName) { const error = new Error("Llogaria nuk u gjet."); error.status = 404; throw error; }
+      if (oldName !== name) {
+        const stamp = now();
+        await client.query("UPDATE users SET display_name=$1 WHERE id=$2", [name, auth.user.id]);
+        await addAudit(client, auth.user.id, "ndryshoi emrin e vet", name, auth.user.id, null, `nga ${oldName} në ${name}`, stamp);
+      }
+    });
+    const [updated] = await query("SELECT * FROM users WHERE id=$1", [auth.user.id]);
+    return json({ ok: true, user: toUser(updated) });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Emri nuk u ruajt."); }
+}
+async function uploadProfilePhoto(request) {
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
+  if (Number(request.headers.get("content-length") || 0) > MAX_PROFILE_PHOTO_SIZE + 32_000) return fail(413, "Fotografia duhet të jetë deri në 2 MB.");
+  let file;
+  try { file = (await request.formData()).get("photo"); } catch { return fail(400, "Formati i fotografisë nuk është i vlefshëm."); }
+  if (!file || typeof file.arrayBuffer !== "function" || file.size < 1) return fail(400, "Zgjidh një fotografi.");
+  if (file.size > MAX_PROFILE_PHOTO_SIZE) return fail(413, "Fotografia duhet të jetë deri në 2 MB.");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  let contentType = "";
+  if (bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) contentType = "image/png";
+  else if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) contentType = "image/jpeg";
+  else return fail(400, "Lejohen vetëm fotografi PNG ose JPG.");
+  if (!attachmentKey()) return fail(503, "Ruajtja e sigurt e fotografisë nuk është gati.");
+  const storageName = `profiles/${auth.user.id}/${randomBytes(24).toString("hex")}.bin`, stamp = now();
+  let stored = false, previous = "";
+  try {
+    await tx(async client => {
+      const { rows } = await client.query("SELECT profile_photo_storage_name FROM users WHERE id=$1 FOR UPDATE", [auth.user.id]);
+      if (!rows[0]) { const error = new Error("Llogaria nuk u gjet."); error.status = 404; throw error; }
+      previous = rows[0].profile_photo_storage_name || "";
+      await blobStore().set(storageName, encryptFile(bytes), { metadata: { encrypted: "aes-256-gcm", kind: "profile-photo" }, onlyIfNew: true });
+      stored = true;
+      await client.query("UPDATE users SET profile_photo_storage_name=$1,profile_photo_content_type=$2,profile_photo_updated_at=$3 WHERE id=$4", [storageName, contentType, stamp, auth.user.id]);
+      await addAudit(client, auth.user.id, "ndryshoi fotografinë", "fotografinë e profilit", auth.user.id, null, "Fotografia u ruajt privatisht.", stamp);
+    });
+    if (previous) await blobStore().delete(previous).catch(() => {});
+    return json({ ok: true, photoUpdatedAt: stamp });
+  } catch (error) {
+    if (stored) await blobStore().delete(storageName).catch(() => {});
+    return fail(error.status || 500, error.status ? error.message : "Fotografia nuk u ruajt.");
+  }
+}
+async function getProfilePhoto(request, userId) {
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
+  if (auth.user.role !== "admin" && auth.user.id !== userId) return fail(403, "Nuk ke leje ta shohësh këtë fotografi.");
+  const [profile] = await query("SELECT profile_photo_storage_name,profile_photo_content_type FROM users WHERE id=$1 AND active=TRUE", [userId]);
+  if (!profile?.profile_photo_storage_name) return fail(404, "Fotografia nuk u gjet.");
+  try {
+    const encrypted = await blobStore().get(profile.profile_photo_storage_name, { type: "arrayBuffer", consistency: "strong" });
+    if (!encrypted) return fail(404, "Fotografia nuk u gjet.");
+    const bytes = decryptFile(Buffer.from(encrypted));
+    return response(bytes, 200, { "Content-Type": profile.profile_photo_content_type || "image/jpeg", "Content-Length": String(bytes.length), "Cache-Control": "private, no-store" });
+  } catch { return fail(500, "Fotografia nuk mund të lexohet."); }
+}
 async function setUserActive(request, userId, active) {
   const auth = await requireUser(request, ["admin"]);
   if (auth.error) return auth.error;
@@ -489,6 +727,11 @@ export default async function handler(request) {
     }
     if (path === "/api/snapshot" && method === "GET") return await getSnapshot(request);
     if (path.startsWith("/api/attachments/") && method === "GET") return await downloadAttachment(request, decodeURIComponent(path.split("/").at(-1)));
+    const photo = path.match(/^\/api\/users\/([^/]+)\/photo$/);
+    if (photo && method === "GET") return await getProfilePhoto(request, decodeURIComponent(photo[1]));
+    if (method === "POST" && path === "/api/me/photo") {
+      const originError = checkOrigin(request); return originError || await uploadProfilePhoto(request);
+    }
     if (method === "POST" && path.startsWith("/api/requests/") && path.endsWith("/attachment")) {
       const id = decodeURIComponent(path.split("/")[3] || "");
       if (!id) return fail(404, "Kërkesa nuk u gjet.");
@@ -503,6 +746,15 @@ export default async function handler(request) {
       if (method === "POST" && path === "/api/logout") return await logout(request);
       if (method === "POST" && path === "/api/password") return await changePassword(request, data);
       if (method === "POST" && path === "/api/requests") return await createRequest(request, data);
+      if (method === "PATCH" && path === "/api/me/profile") return await updateMyProfile(request, data);
+      const cancelRequest = path.match(/^\/api\/requests\/([^/]+)\/cancel$/);
+      if (method === "POST" && cancelRequest) return await cancelPendingRequest(request, decodeURIComponent(cancelRequest[1]));
+      const changesRequest = path.match(/^\/api\/requests\/([^/]+)\/changes$/);
+      if (method === "POST" && changesRequest) return await requestApprovedChange(request, decodeURIComponent(changesRequest[1]), data);
+      const changeDecision = path.match(/^\/api\/requests\/([^/]+)\/change-decision$/);
+      if (method === "POST" && changeDecision) return await decideApprovedChange(request, decodeURIComponent(changeDecision[1]), data);
+      const editRequest = path.match(/^\/api\/requests\/([^/]+)$/);
+      if (method === "PATCH" && editRequest) return await editPendingRequest(request, decodeURIComponent(editRequest[1]), data);
       const decision = path.match(/^\/api\/requests\/([^/]+)\/decision$/);
       if (method === "POST" && decision) return await decide(request, decodeURIComponent(decision[1]), data);
       const teams = path.match(/^\/api\/requests\/([^/]+)\/teams-sync$/);

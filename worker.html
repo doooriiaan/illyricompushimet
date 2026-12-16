@@ -27,7 +27,7 @@
     <button class="sidebar-backdrop" id="sidebarBackdrop" type="button" aria-label="Mbyll menynë"></button>
 
     <main class="main-area">
-      <header class="topbar"><div class="topbar-left"><button class="mobile-menu-button" id="menuToggle" type="button" aria-label="Hap menynë" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button><div class="breadcrumbs"><span>ILLYRICOM</span><b>/</b><strong id="crumb">Përmbledhja</strong></div></div><div class="top-actions"><span class="today-pill"><span class="calendar-small">▦</span><span id="todayLabel"></span></span><button class="icon-button notification" id="bell" aria-label="Kërkesat e mia">♧<i id="notificationDot"></i></button><div class="top-avatar" id="topAvatar">D</div><span class="role-label" id="topName">Punëtor</span><button class="button button-light logout-button" id="logout">Dil</button></div></header>
+      <header class="topbar"><div class="topbar-left"><button class="mobile-menu-button" id="menuToggle" type="button" aria-label="Hap menynë" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button><div class="breadcrumbs"><span>ILLYRICOM</span><b>/</b><strong id="crumb">Përmbledhja</strong></div></div><div class="top-actions"><span class="today-pill"><span class="calendar-small">▦</span><span id="todayLabel"></span></span><button class="icon-button notification" id="bell" aria-label="Njoftimet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><i id="notificationDot"></i></button><div class="account-control"><button class="account-menu-toggle" id="accountMenuToggle" type="button" aria-expanded="false"><span class="top-avatar" id="topAvatar">D</span><span class="role-label" id="topName">Punëtor</span><span class="account-chevron">⌄</span></button><div class="account-menu" id="accountMenu" hidden><button type="button" id="openSettings">Settings</button><button type="button" class="logout-button" id="logout">Dil</button></div></div></div></header>
       <div class="page-wrap" id="page"></div>
     </main>
   </div>
@@ -37,6 +37,7 @@
       <div class="modal-head"><div><span class="eyebrow">KËRKESË E RE</span><h2>Kërko pushim</h2></div><button type="button" class="icon-button close-dialog" aria-label="Mbyll">×</button></div>
       <p class="muted">Plotëso periudhën dhe arsyen. Kërkesa u dërgohet administratorëve.</p>
       <div class="form-grid"><label>Data e fillimit<input required type="date" name="start" /></label><label>Data e mbarimit<input required type="date" name="end" /></label></div>
+      <label>Kohëzgjatja<select name="halfDayPeriod"><option value="">Ditë e plotë</option><option value="morning">Gjysmë dite · paradite</option><option value="afternoon">Gjysmë dite · pasdite</option></select></label>
       <label>Lloji i pushimit<select name="type"><option>Pushim vjetor</option><option>Pushim mjekësor</option><option>Pushim personal</option><option>Tjetër</option></select></label>
       <label>Arsyeja / shënimi<textarea name="note" rows="3" placeholder="Shkruaj një shënim (opsionale)"></textarea></label>
       <label>Dokument mbështetës (opsional)<input type="file" name="attachment" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" /><span class="field-hint" id="attachmentSizeHint">PDF, JPG ose PNG · deri në 10 MB · dokumentin e sheh vetëm ti dhe adminët</span></label>
@@ -47,6 +48,9 @@
 
   <dialog id="decisionDialog" class="modal compact-modal">
     <form id="decisionForm"><div class="modal-head"><div><span class="eyebrow">PËRGJIGJJA E ADMINIT</span><h2 id="decisionTitle">Mirato kërkesën</h2></div><button type="button" class="icon-button close-dialog" aria-label="Mbyll">×</button></div><p id="decisionSummary" class="muted"></p><label>Shënim (opsional)<textarea name="comment" rows="3" placeholder="Shto një koment për punëtorin"></textarea></label><div class="modal-actions"><button type="button" class="button button-light close-dialog">Anulo</button><button type="submit" class="button button-gold" id="decisionSubmit">Konfirmo</button></div></form>
+  </dialog>
+  <dialog id="accountSettingsDialog" class="modal compact-modal">
+    <form id="accountSettingsForm"><div class="modal-head"><div><span class="eyebrow">LLOGARIA JOTE</span><h2>Settings</h2></div><button type="button" class="icon-button close-dialog" aria-label="Mbyll">×</button></div><label>Emri i plotë<input required name="name" maxlength="100" /></label><label>Fotografia e profilit<input type="file" name="photo" accept="image/png,image/jpeg,.png,.jpg,.jpeg" /><span class="field-hint">PNG ose JPG · deri në 2 MB. Fotografia ruhet privatisht.</span></label><div class="form-error" id="settingsError"></div><div class="modal-actions"><button type="button" class="button button-light close-dialog">Mbyll</button><button type="submit" class="button button-gold">Ruaj ndryshimet</button></div></form>
   </dialog>
   <div class="toast" id="toast" role="status"></div>
   <script src="app.js"></script>
