@@ -64,26 +64,43 @@
   .calendar-entry{font-size:6px}
 }
 .page-wrap{max-width:1640px;padding-left:clamp(22px,2.8vw,44px);padding-right:clamp(22px,2.8vw,44px)}
-body{font-size:15px}
-.nav-item{font-size:13px}
-.workspace b{font-size:13px}.workspace small{font-size:11px}
-.breadcrumbs,.breadcrumbs strong{font-size:12px}.today-pill{font-size:11px}.role-label{font-size:11px}
-.page-title-row h1{font-size:29px}.page-subtitle{font-size:13px}.eyebrow{font-size:10px}
-.button{font-size:12px}
-.stat-head{font-size:11px}.stat-value{font-size:26px}.stat-caption{font-size:10px}
-.panel-title{font-size:13px}.panel-subtitle{font-size:11px}
-.data-table th{font-size:10px}.data-table td{font-size:11px}.person-sub{font-size:10px}
-.status,.tiny-action{font-size:10px}.activity-copy{font-size:11px}.activity-time{font-size:10px}
-.login-field{font-size:11px}.login-field input{font-size:12px}
+body{font-size:20px}
+.topbar{height:76px}
+.nav-item{font-size:16px;padding:12px}
+.workspace b{font-size:16px}.workspace small{font-size:13px}
+.breadcrumbs,.breadcrumbs strong{font-size:14px}.today-pill{font-size:13px}.role-label{font-size:13px}
+.page-title-row h1{font-size:34px}.page-subtitle{font-size:16px}.eyebrow{font-size:12px}
+.button{font-size:15px;height:42px}
+.stat-head{font-size:14px}.stat-value{font-size:30px}.stat-caption{font-size:12px}
+.panel-title{font-size:16px}.panel-subtitle{font-size:13px}
+.data-table th{font-size:12px}.data-table td{font-size:14px}.person-sub{font-size:12px}
+.person-name{font-size:14px}.person-avatar{font-size:12px}
+.status,.tiny-action{font-size:12px}.activity-copy{font-size:14px}.activity-time{font-size:12px}
+.login-field{font-size:14px}.login-field input{font-size:16px}
+.search-box,.filter-select,.history-controls{font-size:14px}
+.employee-row code,.employee-add label,.employee-add input{font-size:13px}
+.calendar-entry{font-size:10px}.day-label{font-size:11px}
+.modal label,.modal p{font-size:14px}.modal-head h2{font-size:22px}
 @media(max-width:1050px){.page-wrap{padding-left:25px;padding-right:25px}}
 @media(max-width:720px){
+  .topbar{height:64px}
   .page-wrap{padding:20px 9px 32px}
-  .page-title-row h1{font-size:24px}
-  .page-subtitle{font-size:12px}
+  .page-title-row h1{font-size:28px}
+  .page-subtitle{font-size:14px}
   .stat-card{padding:12px}
-  .stat-value{font-size:22px}
-  .panel-title{font-size:13px}
-  .data-table td{font-size:10.5px}
+  .stat-head{font-size:12px}
+  .stat-value{font-size:25px}
+  .stat-caption{font-size:11px}
+  .panel-title{font-size:15px}
+  .panel-subtitle{font-size:12px}
+  .data-table th{font-size:11px}
+  .data-table td{font-size:12px}
+  .status,.tiny-action{font-size:11px}
+  .activity-copy{font-size:13px}
+  .calendar-entry{font-size:8px}
+  .day-label{font-size:9px}
+  .login-field{font-size:13px}
+  .login-field input{font-size:15px}
   .table-scroll{max-width:calc(100vw - 20px)}
 }
 @media(max-width:380px){.page-wrap{padding-left:7px;padding-right:7px}.stat-card{padding:10px}}
