@@ -266,38 +266,6 @@ async function setupAccounts(data) {
   } catch (error) { return fail(error.status || 500, error.status ? error.message : "Konfigurimi nuk u ruajt."); }
 }
 
-async function migrateInitialRoster(data) {
-  const expected = process.env.ILLYRICOM_SETUP_TOKEN || "";
-  const supplied = typeof data.setupToken === "string" ? data.setupToken : "";
-  const a = Buffer.from(expected), b = Buffer.from(supplied);
-  if (!expected || a.length !== b.length || !timingSafeEqual(a, b)) return fail(403, "Tokeni i konfigurimit nuk është i saktë.");
-  if (!/^[\x21-\x7e]{10,100}$/.test(WORKER_PASSWORD_PREFIX)) return fail(503, "Konfigurimi i fjalëkalimeve fillestare mungon në hostim.");
-  const roster = [
-    ["e01", "dorian", "Dorian Krasniqi"], ["e02", "triumf", "Triumf Kurti"], ["e03", "dion", "Dion Bogaj"],
-    ["e04", "adhurim", "Adhurim Gashi"], ["e05", "fion", "Fion Islami"], ["e06", "rinor", "Rinor Halili"],
-    ["e07", "orgesa-e07", "Orgesa Berisha"], ["e08", "rinesa", "Rinesa Ibishi"],
-    ["e09", "hamdi", "Hamdi Rexha"], ["e10", "ernis", "Ernis Kasumi"],
-    ["e11", "hajdin-e11", "Hajdin Veliqi"], ["e12", "altrim-e12", "Altrim Havolli"], ["e13", "ardit-kuci", "Ardit Kuci"],
-  ];
-  try {
-    const result = await tx(async client => {
-      await client.query("SELECT pg_advisory_xact_lock(192006)");
-      let renamed = 0, created = 0;
-      for (const [id, username, name, index] of roster.map((row, i) => [...row, i + 1])) {
-        const updated = await client.query("UPDATE users SET display_name=$1 WHERE username=$2 AND role='employee' AND display_name<>$1", [name, username]);
-        renamed += updated.rowCount;
-        if (index <= 10) continue;
-        const inserted = await client.query(`INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at)
-          VALUES($1,$2,$3,'employee',$4,TRUE,$5) ON CONFLICT(username) DO NOTHING`,
-          [id, username, name, makeHash(`${WORKER_PASSWORD_PREFIX}${index}`), now()]);
-        created += inserted.rowCount;
-      }
-      return { renamed, created };
-    });
-    return json({ ok: true, ...result });
-  } catch { return fail(500, "Përditësimi i listës së punëtorëve dështoi."); }
-}
-
 async function login(data) {
   const username = String(data.username || "").trim().toLowerCase();
   const password = data.password;
@@ -531,7 +499,6 @@ export default async function handler(request) {
       let data;
       try { data = await readJson(request); } catch (error) { return fail(400, error instanceof SyntaxError ? "Formati i kërkesës nuk është i vlefshëm." : error.message); }
       if (method === "POST" && path === "/api/setup") return await setupAccounts(data);
-      if (method === "POST" && path === "/api/roster-migration") return await migrateInitialRoster(data);
       if (method === "POST" && path === "/api/login") return await login(data);
       if (method === "POST" && path === "/api/logout") return await logout(request);
       if (method === "POST" && path === "/api/password") return await changePassword(request, data);
