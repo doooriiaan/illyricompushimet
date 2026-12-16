@@ -53,7 +53,7 @@ Vercel Functions kufizon trupin e kërkesës në 4.5 MB, prandaj dokumenti në V
 
 ### Sinkronizimi me Teams
 
-Vetëm kur admini e miraton pushimin, serveri mund ta krijojë si ngjarje gjithëditore në kalendarët Exchange të katër adminëve, të cilët shfaqen në kalendarin e Teams. Kërkesat në pritje dhe ato të refuzuara nuk dërgohen. Edhe butoni **Riprovo** punon vetëm për pushime të miratuara. Titulli ka vetëm emrin e punëtorit dhe fjalën “Pushim”; nuk dërgohet dokumenti mjekësor ose lloji i pushimit në Teams.
+Vetëm kur admini e miraton pushimin, serveri krijon ngjarje gjithëditore në kalendarët Exchange të katër adminëve Arditi, Orgesa, Altrim dhe Hajdin, të cilët shfaqen në Teams. Ngjarjet nuk dërgohen në kalendarët e punëtorëve. Kërkesat në pritje dhe ato të refuzuara nuk dërgohen; edhe **Riprovo** punon vetëm për pushime të miratuara. Titulli përmban vetëm emrin e punëtorit dhe “Pushim”; dokumenti mjekësor, lloji i pushimit dhe shënimet nuk dërgohen në Teams.
 
 Për ta aktivizuar, administratori i Microsoft 365 duhet të regjistrojë aplikacionin në Microsoft Entra dhe në Exchange Online t’i caktojë aplikacionit lejen **Application `Calendars.ReadWrite`** të kufizuar me **RBAC for Applications** te katër mailbox-at e adminëve. Nëse përdoret RBAC for Applications, mos i jep aplikacionit edhe lejen `Calendars.ReadWrite` pa kufizim në Entra: lejet e pakufizuara dhe ato me scope bashkohen dhe mund ta zgjerojnë qasjen te mailbox-at e tjerë. Pastaj vendosen vlerat e mësipërme te **Vercel → Project → Settings → Environment Variables**. Mos e ruaj sekretin në kod ose në Git. Pa këto konfigurime, kërkesa miratohet normalisht, por ngjarja nuk dërgohet në Teams.
 
