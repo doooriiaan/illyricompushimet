@@ -9,7 +9,7 @@
 </head>
 <body data-portal="admin">
   <div class="app-shell">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
       <a class="brand" href="#dashboard" aria-label="ILLYRICOM Pushimet">
         <span class="brand-mark"><i></i><i></i><i></i></span>
         <span class="brand-copy"><b>ILLYRICOM</b><small>MENAXHIMI I PUSHIMEVE</small></span>
@@ -24,9 +24,10 @@
       <div class="profile-mini"><div class="avatar" id="sidebarAvatar">A</div><div class="profile-names"><b id="sidebarName">Arditi</b><small id="sidebarRole">Administrator</small></div></div>
       </div>
     </aside>
+    <button class="sidebar-backdrop" id="sidebarBackdrop" type="button" aria-label="Mbyll menynë"></button>
 
     <main class="main-area">
-      <header class="topbar"><div class="breadcrumbs"><span>ILLYRICOM</span><b>/</b><strong id="crumb">Përmbledhja</strong></div><div class="top-actions"><span class="today-pill"><span class="calendar-small">▦</span><span id="todayLabel"></span></span><button class="icon-button notification" id="bell" aria-label="Kërkesat e reja">♧<i id="notificationDot"></i></button><div class="top-avatar" id="topAvatar">A</div><span class="role-label" id="topName">Administrator</span><button class="button button-light logout-button" id="logout">Dil</button></div></header>
+      <header class="topbar"><div class="topbar-left"><button class="mobile-menu-button" id="menuToggle" type="button" aria-label="Hap menynë" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button><div class="breadcrumbs"><span>ILLYRICOM</span><b>/</b><strong id="crumb">Përmbledhja</strong></div></div><div class="top-actions"><span class="today-pill"><span class="calendar-small">▦</span><span id="todayLabel"></span></span><button class="icon-button notification" id="bell" aria-label="Kërkesat e reja">♧<i id="notificationDot"></i></button><div class="top-avatar" id="topAvatar">A</div><span class="role-label" id="topName">Administrator</span><button class="button button-light logout-button" id="logout">Dil</button></div></header>
       <div class="page-wrap" id="page"></div>
     </main>
   </div>

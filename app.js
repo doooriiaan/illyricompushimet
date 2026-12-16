@@ -70,7 +70,12 @@
     const items = isAdmin() ? navAdmin : navWorker;
     if (!items.some(i => i[0] === page)) page = 'dashboard';
     $('#navigation').innerHTML = items.map(([key, icon, label, count]) => `<button class="nav-item ${page === key ? 'active' : ''}" data-page="${key}"><span class="nav-icon">${icon}</span>${label}${count ? `<span class="nav-count">${count}</span>` : ''}</button>`).join('');
-    $$('#navigation .nav-item').forEach(b => b.addEventListener('click', () => { page = b.dataset.page; render(); }));
+    $$('#navigation .nav-item').forEach(b => b.addEventListener('click', () => { page = b.dataset.page; closeMobileMenu(); render(); }));
+  }
+  function closeMobileMenu() {
+    document.body.classList.remove('menu-open');
+    $('#menuToggle')?.setAttribute('aria-expanded', 'false');
+    $('#menuToggle')?.setAttribute('aria-label', 'Hap menynë');
   }
   function userRow(id, sub = '') {
     const name = displayName(id);
@@ -184,6 +189,14 @@
     $('#todayLabel').textContent=new Intl.DateTimeFormat('en-US',{weekday:'short',day:'numeric',month:'long'}).format(new Date());
     renderNav(); renderPage();
   }
+  $('#menuToggle')?.addEventListener('click', () => {
+    const open = !document.body.classList.contains('menu-open');
+    document.body.classList.toggle('menu-open', open);
+    $('#menuToggle').setAttribute('aria-expanded', String(open));
+    $('#menuToggle').setAttribute('aria-label', open ? 'Mbyll menynë' : 'Hap menynë');
+  });
+  $('#sidebarBackdrop')?.addEventListener('click', closeMobileMenu);
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') closeMobileMenu(); });
   $('#requestForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;const start=f.elements.start.value,end=f.elements.end.value,error=$('#formError');error.textContent='';if(!start||!end||end<start){error.textContent='Zgjidh data të vlefshme; data e mbarimit duhet të jetë pas fillimit.';return;}if(start<ymd(new Date())){error.textContent='Data e fillimit nuk mund të jetë në të kaluarën.';return;}const file=f.elements.attachment?.files?.[0];if(file&&file.size>maxAttachmentSize){error.textContent=`Dokumenti duhet të jetë deri në ${maxAttachmentMb} MB.`;return;}const submit=f.querySelector('[type="submit"]');submit.disabled=true;try{const created=await api('/api/requests',{method:'POST',body:JSON.stringify({start,end,type:f.elements.type.value,note:f.elements.note.value.trim()})});let attachmentError='';if(file){try{await uploadAttachment(created.id,file);}catch(err){attachmentError=err.message;}}$('#requestDialog').close();await refresh();toast(attachmentError?`Kërkesa u dërgua. Dokumenti nuk u ngarkua; mund ta provosh te Pushimet e mia. ${attachmentError}`:file?'Kërkesa dhe dokumenti u dërguan administratorëve.':'Kërkesa u dërgua administratorëve.');}catch(err){error.textContent=err.message;}finally{submit.disabled=false;}});
   $('#decisionForm').addEventListener('submit',async e=>{e.preventDefault();if(!decisionRequestId)return;const status=$('#decisionSubmit').dataset.status;try{const result=await api(`/api/requests/${encodeURIComponent(decisionRequestId)}/decision`,{method:'POST',body:JSON.stringify({status,comment:e.currentTarget.elements.comment.value.trim()})});$('#decisionDialog').close();await refresh();if(status==='declined'){toast('Kërkesa u refuzua.');return;}const sync=result.teamsSync;if(!sync?.configured)toast('Pushimi u miratua. Lidhja me Teams pret konfigurimin e Microsoft 365.');else if(sync.failed)toast(`Pushimi u miratua; Teams u sinkronizua në ${sync.synced}/${sync.total} kalendarë. Mund të provosh përsëri.`);else toast('Pushimi u miratua dhe u dërgua në kalendarët e Teams.');}catch(err){toast(err.message);}});
   $$('.close-dialog').forEach(b=>b.addEventListener('click',()=>b.closest('dialog').close()));
