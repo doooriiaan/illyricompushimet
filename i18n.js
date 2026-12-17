@@ -346,6 +346,12 @@
     ["Fotografia u ruajt privatisht.", "The photo was stored privately.", "Das Foto wurde privat gespeichert."],
     ["Pushimi u sinkronizua në kalendarët e Teams.", "The leave was synced to Teams calendars.", "Der Urlaub wurde mit den Teams-Kalendern synchronisiert."],
     ["Gjuha", "Language", "Sprache"],
+    ["Llogaritë ndahen sipas rolit: administratorë dhe punëtorë.", "Accounts are separated by role: administrators and employees.", "Konten sind nach Rolle getrennt: Administratoren und Mitarbeiter."],
+    ["llogari administratori · qasje për shqyrtimin e kërkesave", "administrator accounts · access to review requests", "Administratorkonten · Zugriff zur Prüfung von Anträgen"],
+    ["llogari · aktivë · historiku ruhet edhe pas çaktivizimit", "accounts · active · history is retained after deactivation", "Konten · aktiv · der Verlauf bleibt nach der Deaktivierung erhalten"],
+    ["Nuk ka administratorë", "No administrators", "Keine Administratoren"],
+    ["Llogaritë e administratorëve do të shfaqen këtu.", "Administrator accounts will appear here.", "Administratorkonten erscheinen hier."],
+    ["Aktiv", "Active", "Aktiv"],
   ];
   const langKey = "illyricom-language";
   const savedLanguage = localStorage.getItem(langKey);
