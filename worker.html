@@ -38,6 +38,7 @@
       <p class="muted">Plotëso periudhën dhe arsyen. Kërkesa u dërgohet administratorëve.</p>
       <div class="form-grid"><label>Data e fillimit<input required type="date" name="start" /></label><label>Data e mbarimit<input required type="date" name="end" /></label></div>
       <label>Kohëzgjatja<select name="halfDayPeriod"><option value="">Ditë e plotë</option><option value="morning">Gjysmë dite · 08:00–12:00</option><option value="afternoon">Gjysmë dite · 12:00–16:00</option></select></label>
+      <div class="request-balance-summary" id="requestBalanceNotice" aria-live="polite"></div>
       <label>Lloji i pushimit<select name="type"><option>Pushim vjetor</option><option>Pushim mjekësor</option><option>Pushim personal</option><option>Tjetër</option></select></label>
       <label>Arsyeja / shënimi<textarea name="note" rows="3" placeholder="Shkruaj një shënim (opsionale)"></textarea></label>
       <label>Dokument mbështetës (opsional)<input type="file" name="attachment" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" /><span class="field-hint" id="attachmentSizeHint">PDF, JPG ose PNG · deri në 10 MB · dokumentin e sheh vetëm ti dhe adminët</span></label>

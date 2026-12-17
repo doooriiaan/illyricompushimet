@@ -360,6 +360,16 @@
     ["Nuk ka administratorë", "No administrators", "Keine Administratoren"],
     ["Llogaritë e administratorëve do të shfaqen këtu.", "Administrator accounts will appear here.", "Administratorkonten erscheinen hier."],
     ["Aktiv", "Active", "Aktiv"],
+    ["DITË TË MBETURA", "REMAINING LEAVE DAYS", "VERBLEIBENDE URLAUBSTAGE"],
+    ["Bilanci yt për vitin aktual", "Your balance for the current year", "Dein Guthaben für das aktuelle Jahr"],
+    ["Bilanci", "Balance", "Guthaben"], ["Bilanci i vitit", "Year balance", "Jahresguthaben"],
+    ["Ditët e mbetura", "Remaining days", "Verbleibende Tage"], ["Kërkesa", "Request", "Antrag"],
+    ["Ruaj bilancin", "Save balance", "Guthaben speichern"],
+    ["Bilanci i pushimeve u ruajt.", "The leave balance was saved.", "Das Urlaubsguthaben wurde gespeichert."],
+    ["ndryshoi bilancin e pushimeve", "updated the leave balance", "änderte das Urlaubsguthaben"],
+    ["Bilanci duhet të jetë nga 0 deri në 365 ditë, me hapa prej gjysmë dite.", "The balance must be from 0 to 365 days in half-day increments.", "Das Guthaben muss zwischen 0 und 365 Tagen liegen und in halben Tagen angegeben werden."],
+    ["ditë", "days", "Tage"],
+    ["Kujdes: kjo kërkesë tejkalon bilancin e mbetur. Mund ta dërgosh gjithsesi.", "Warning: this request exceeds your remaining balance. You can still submit it.", "Achtung: Dieser Antrag überschreitet dein verbleibendes Guthaben. Du kannst ihn trotzdem einreichen."],
   ];
   const langKey = "illyricom-language";
   const savedLanguage = localStorage.getItem(langKey);

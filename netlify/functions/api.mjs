@@ -17,6 +17,10 @@ const WORKERS = [
   ["e10", "ernis", "Ernis Kasumi"], ["e11", "hajdin-e11", "Hajdin Veliqi"],
   ["e12", "altrim-e12", "Altrim Havolli"], ["e13", "ardit-kuci", "Ardit Kuci"],
 ];
+const INITIAL_LEAVE_BALANCES_2026 = {
+  "altrim-e12": 11, "hajdin-e11": 11, hamdi: 6, ernis: 11, rinesa: 7, fion: 7,
+  adhurim: 7, "orgesa-e07": 5, dion: 7, dorian: 7, rinor: 5, triumf: 6, "ardit-kuci": 0,
+};
 const FILE_TYPES = {
   ".pdf": { mime: "application/pdf", valid: bytes => bytes.subarray(0, 5).toString() === "%PDF-" },
   ".png": { mime: "image/png", valid: bytes => bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) },
@@ -274,6 +278,108 @@ const addAudit = async (client, actorId, action, target, userId, requestId = nul
   await client.query("INSERT INTO audit_log(actor_id,action,target,user_id,request_id,detail,at) VALUES($1,$2,$3,$4,$5,$6,$7)", [actorId, action, target, userId, requestId, detail, at]);
 };
 
+const leaveYearNow = () => new Date().getUTCFullYear();
+function leaveDaysByYear(start, end, halfDayPeriod = null) {
+  const result = new Map();
+  const add = (date, amount) => {
+    const year = date.getUTCFullYear(), month = date.getUTCMonth(), day = date.getUTCDate();
+    const entry = result.get(year) || { days: 0, carryoverEligibleDays: 0 };
+    entry.days += amount;
+    if (month < 5 || (month === 5 && day <= 30)) entry.carryoverEligibleDays += amount;
+    result.set(year, entry);
+  };
+  const first = new Date(`${start}T00:00:00Z`), last = new Date(`${end}T00:00:00Z`);
+  for (const date = new Date(first); date <= last; date.setUTCDate(date.getUTCDate() + 1)) {
+    const weekday = date.getUTCDay();
+    if (weekday === 0 || weekday === 6) continue;
+    add(date, halfDayPeriod && start === end ? 0.5 : 1);
+  }
+  return result;
+}
+async function ensureLeaveBalance(client, userId, year) {
+  const existing = await client.query("SELECT * FROM leave_balances WHERE user_id=$1 AND year=$2 FOR UPDATE", [userId, year]);
+  if (existing.rows[0]) return existing.rows[0];
+  let carryover = 0;
+  if (year > 2026) {
+    const previous = await ensureLeaveBalance(client, userId, year - 1);
+    carryover = Math.max(0, Number(previous.remaining_days) || 0);
+  }
+  const stamp = now(), expiry = year > 2026 ? `${year}-06-30` : null;
+  const inserted = await client.query(`INSERT INTO leave_balances(user_id,year,remaining_days,carryover_days,carryover_expires_on,updated_at)
+    VALUES($1,$2,0,$3,$4,$5) RETURNING *`, [userId, year, carryover, expiry, stamp]);
+  return inserted.rows[0];
+}
+async function takeBalanceDays(client, userId, year, days, carryoverEligibleDays = 0) {
+  if (days <= 0) return { remainingDays: 0, carryoverDays: 0 };
+  const row = await ensureLeaveBalance(client, userId, year);
+  const beforeExpiry = row.carryover_expires_on && now().slice(0, 10) <= row.carryover_expires_on;
+  const eligible = beforeExpiry ? Math.min(days, carryoverEligibleDays) : 0;
+  const carryoverDays = Math.min(Math.max(Number(row.carryover_days) || 0, 0), eligible);
+  const remainingDays = days - carryoverDays;
+  await client.query("UPDATE leave_balances SET remaining_days=remaining_days-$1,carryover_days=carryover_days-$2,updated_at=$3 WHERE user_id=$4 AND year=$5",
+    [remainingDays, carryoverDays, now(), userId, year]);
+  return { remainingDays, carryoverDays };
+}
+async function returnBalanceDays(client, userId, year, remainingDays, carryoverDays = 0) {
+  if (remainingDays <= 0 && carryoverDays <= 0) return;
+  await ensureLeaveBalance(client, userId, year);
+  await client.query("UPDATE leave_balances SET remaining_days=remaining_days+$1,carryover_days=carryover_days+$2,updated_at=$3 WHERE user_id=$4 AND year=$5",
+    [remainingDays, carryoverDays, now(), userId, year]);
+}
+async function recordLeaveBalanceUsage(client, requestInfo, { deduct = true } = {}) {
+  const [owner] = (await client.query("SELECT role FROM users WHERE id=$1", [requestInfo.user_id])).rows;
+  if (owner?.role !== "employee") return;
+  const byYear = leaveDaysByYear(requestInfo.start_date, requestInfo.end_date, requestInfo.half_day_period);
+  for (const [year, usage] of byYear) {
+    const used = deduct
+      ? await takeBalanceDays(client, requestInfo.user_id, year, usage.days, usage.carryoverEligibleDays)
+      : { remainingDays: usage.days, carryoverDays: 0 };
+    if (used.remainingDays || used.carryoverDays) {
+      await client.query(`INSERT INTO leave_balance_deductions(request_id,year,remaining_days,carryover_days)
+        VALUES($1,$2,$3,$4) ON CONFLICT(request_id,year) DO UPDATE SET remaining_days=EXCLUDED.remaining_days,carryover_days=EXCLUDED.carryover_days`,
+      [requestInfo.id, year, used.remainingDays, used.carryoverDays]);
+    }
+  }
+}
+async function restoreLeaveBalanceUsage(client, requestInfo, { legacy = true } = {}) {
+  const { rows } = await client.query("SELECT * FROM leave_balance_deductions WHERE request_id=$1 FOR UPDATE", [requestInfo.id]);
+  if (rows.length) {
+    for (const usage of rows) await returnBalanceDays(client, requestInfo.user_id, usage.year, Number(usage.remaining_days), Number(usage.carryover_days));
+    await client.query("DELETE FROM leave_balance_deductions WHERE request_id=$1", [requestInfo.id]);
+    return true;
+  }
+  if (legacy) {
+    const byYear = leaveDaysByYear(requestInfo.start_date, requestInfo.end_date, requestInfo.half_day_period);
+    for (const [year, usage] of byYear) await returnBalanceDays(client, requestInfo.user_id, year, usage.days, 0);
+  }
+  return false;
+}
+async function updateLegacyApprovedUsage(client, oldRequest, newRequest) {
+  const years = new Set([...leaveDaysByYear(oldRequest.start_date, oldRequest.end_date, oldRequest.half_day_period).keys(), ...leaveDaysByYear(newRequest.start_date, newRequest.end_date, newRequest.half_day_period).keys()]);
+  const oldDays = leaveDaysByYear(oldRequest.start_date, oldRequest.end_date, oldRequest.half_day_period);
+  const nextDays = leaveDaysByYear(newRequest.start_date, newRequest.end_date, newRequest.half_day_period);
+  for (const year of years) {
+    const delta = (nextDays.get(year)?.days || 0) - (oldDays.get(year)?.days || 0);
+    const carryoverEligibleDelta = Math.max(0, (nextDays.get(year)?.carryoverEligibleDays || 0) - (oldDays.get(year)?.carryoverEligibleDays || 0));
+    if (delta > 0) await takeBalanceDays(client, oldRequest.user_id, year, delta, carryoverEligibleDelta);
+    if (delta < 0) await returnBalanceDays(client, oldRequest.user_id, year, -delta, 0);
+  }
+}
+async function updateApprovedLeaveBalance(client, requestInfo, nextRequest = null) {
+  const usage = await client.query("SELECT 1 FROM leave_balance_deductions WHERE request_id=$1 LIMIT 1", [requestInfo.id]);
+  if (usage.rows.length) {
+    await restoreLeaveBalanceUsage(client, requestInfo, { legacy: false });
+    if (nextRequest) await recordLeaveBalanceUsage(client, nextRequest);
+    return;
+  }
+  if (nextRequest) {
+    await updateLegacyApprovedUsage(client, requestInfo, nextRequest);
+    await recordLeaveBalanceUsage(client, nextRequest, { deduct: false });
+  } else {
+    await restoreLeaveBalanceUsage(client, requestInfo);
+  }
+}
+
 async function getStatus() {
   const [row] = await query("SELECT EXISTS(SELECT 1 FROM users) AS has_users");
   return json({ setupRequired: !row.has_users, setupTokenRequired: true, maxAttachmentSize: MAX_ATTACHMENT_SIZE, maxAttachmentMb: 4 });
@@ -300,10 +406,14 @@ async function getSnapshot(request) {
   const users = user.role === "admin"
     ? await query("SELECT * FROM users ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, id")
     : [user];
+  const balanceUserIds = users.filter(u => u.role === "employee").map(u => u.id);
+  const balanceRows = balanceUserIds.length ? await query(`SELECT user_id,year,remaining_days,carryover_days,carryover_expires_on
+    FROM leave_balances WHERE user_id=ANY($1::text[]) ORDER BY year`, [balanceUserIds]) : [];
+  const leaveBalances = balanceRows.map(b => ({ userId: b.user_id, year: Number(b.year), remainingDays: Number(b.remaining_days), carryoverDays: Number(b.carryover_days), carryoverExpiresOn: b.carryover_expires_on || null }));
   const audits = user.role === "admin"
     ? await query(`SELECT a.*, actor.display_name AS actor FROM audit_log a JOIN users actor ON actor.id=a.actor_id ORDER BY a.at DESC,a.id DESC LIMIT 500`)
     : await query(`SELECT a.*, actor.display_name AS actor FROM audit_log a JOIN users actor ON actor.id=a.actor_id WHERE a.user_id=$1 ORDER BY a.at DESC,a.id DESC LIMIT 100`, [user.id]);
-  return json({ user: toUser(user), users: users.map(toUser), requests: rows.map(toRequest), audit: audits.map(toAudit), serverTime: now() });
+  return json({ user: toUser(user), users: users.map(toUser), requests: rows.map(toRequest), leaveBalances, audit: audits.map(toAudit), serverTime: now() });
 }
 
 async function setupAccounts(data) {
@@ -326,6 +436,7 @@ async function setupAccounts(data) {
       }
       for (const [id, username, name, i] of WORKERS.map((row, n) => [...row, n + 1])) {
         await client.query("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES($1,$2,$3,'employee',$4,TRUE,$5)", [id, username, name, makeHash(`${WORKER_PASSWORD_PREFIX}${i}`), stamp]);
+        await client.query("INSERT INTO leave_balances(user_id,year,remaining_days,updated_at) VALUES($1,2026,$2,$3) ON CONFLICT(user_id,year) DO NOTHING", [id, INITIAL_LEAVE_BALANCES_2026[username] || 0, stamp]);
       }
     });
     return json({ ok: true, message: "Konfigurimi u ruajt. Tani mund të kyçesh." }, 201);
@@ -481,10 +592,12 @@ async function decideApprovedChange(request, requestId, data) {
       appliedChangeAction = change.action;
       await client.query("UPDATE leave_change_requests SET status=$1,decided_at=$2,decided_by=$3,admin_comment=$4 WHERE id=$5", [decision, stamp, auth.user.id, comment, change.change_id]);
       if (decision === "approved" && change.action === "cancel") {
+        await updateApprovedLeaveBalance(client, change, null);
         await client.query("UPDATE leave_requests SET status='cancelled',decided_at=$1,decided_by=$2,admin_comment=$3 WHERE id=$4", [stamp, auth.user.id, comment || "Anulimi u miratua.", requestId]);
       } else if (decision === "approved" && change.action === "edit") {
         const overlap = await client.query(`SELECT 1 FROM leave_requests WHERE user_id=$1 AND id<>$2 AND status NOT IN ('declined','cancelled') AND start_date<=$3 AND end_date>=$4 LIMIT 1`, [change.user_id, requestId, change.new_end_date, change.new_start_date]);
         if (overlap.rows.length) { const error = new Error("Ndryshimi nuk mund të miratohet, sepse datat përputhen me një pushim tjetër."); error.status = 409; throw error; }
+        await updateApprovedLeaveBalance(client, change, { ...change, start_date: change.new_start_date, end_date: change.new_end_date, type: change.new_type, note: change.new_note, half_day_period: change.new_half_day_period });
         await client.query("UPDATE leave_requests SET type=$1,start_date=$2,end_date=$3,note=$4,half_day_period=$5,decided_at=$6,decided_by=$7,admin_comment=$8 WHERE id=$9", [change.new_type, change.new_start_date, change.new_end_date, change.new_note, change.new_half_day_period, stamp, auth.user.id, comment, requestId]);
       }
       const action = change.action === "cancel" ? (decision === "approved" ? "miratoi anulimin e pushimit" : "refuzoi anulimin e pushimit") : (decision === "approved" ? "miratoi ndryshimin e pushimit" : "refuzoi ndryshimin e pushimit");
@@ -568,6 +681,7 @@ async function decide(request, requestId, data) {
       const verb = decision === "approved" ? "miratoi" : "refuzoi";
       const result = await client.query("UPDATE leave_requests SET status=$1,decided_at=$2,decided_by=$3,admin_comment=$4 WHERE id=$5 AND status='pending'", [decision, stamp, admin.id, comment, requestId]);
       if (result.rowCount !== 1) { const error = new Error("Kjo kërkesë është shqyrtuar tashmë."); error.status = 409; throw error; }
+      if (decision === "approved") await recordLeaveBalanceUsage(client, req);
       await addAudit(client, admin.id, verb, req.type, req.user_id, requestId, comment, stamp);
     });
   } catch (error) { return fail(error.status || 500, error.status ? error.message : "Vendimi nuk u ruajt."); }
@@ -602,6 +716,7 @@ async function createUser(request, data) {
       const id = `u_${randomBytes(8).toString("hex")}`, stamp = now();
       await client.query(`INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at)
         VALUES($1,$2,$3,'employee',$4,TRUE,$5)`, [id, username, name, makeHash(`${WORKER_PASSWORD_PREFIX}${number}`), stamp]);
+      await ensureLeaveBalance(client, id, leaveYearNow());
       await addAudit(client, admin.id, "shtoi punëtorin", name, id, null, "", stamp);
       return { id, username, password: `${WORKER_PASSWORD_PREFIX}${number}` };
     });
@@ -627,6 +742,27 @@ async function updateUser(request, userId, data) {
     });
     return json({ ok: outcome });
   } catch (error) { return fail(error.status || 500, error.status ? error.message : "Emri nuk u ruajt."); }
+}
+async function setUserLeaveBalance(request, userId, data) {
+  const auth = await requireUser(request, ["admin"]);
+  if (auth.error) return auth.error;
+  const days = Number(data.days), year = Number(data.year || leaveYearNow());
+  if (!Number.isInteger(year) || year < leaveYearNow() || year > leaveYearNow() + 1) return fail(400, "Zgjidh vitin aktual ose vitin vijues.");
+  if (!Number.isFinite(days) || days < 0 || days > 365 || Math.round(days * 2) !== days * 2) return fail(400, "Bilanci duhet të jetë nga 0 deri në 365, me hapa prej gjysmë dite.");
+  try {
+    await tx(async client => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+      const { rows } = await client.query("SELECT * FROM users WHERE id=$1 AND role='employee' FOR UPDATE", [userId]);
+      const target = rows[0];
+      if (!target) { const error = new Error("Punëtori nuk u gjet."); error.status = 404; throw error; }
+      const row = await ensureLeaveBalance(client, userId, year);
+      const oldCarry = row.carryover_expires_on && now().slice(0, 10) <= row.carryover_expires_on ? Math.max(0, Number(row.carryover_days) || 0) : 0;
+      const nextCarry = Math.min(oldCarry, days), nextRemaining = days - nextCarry, stamp = now();
+      await client.query("UPDATE leave_balances SET remaining_days=$1,carryover_days=$2,updated_at=$3,updated_by=$4 WHERE user_id=$5 AND year=$6", [nextRemaining, nextCarry, stamp, auth.user.id, userId, year]);
+      await addAudit(client, auth.user.id, "ndryshoi bilancin e pushimeve", target.display_name, userId, null, `${year}: ${Number(row.remaining_days) + oldCarry} → ${days} ditë`, stamp);
+    });
+    return json({ ok: true });
+  } catch (error) { return fail(error.status || 500, error.status ? error.message : "Bilanci nuk u ruajt."); }
 }
 async function updateMyProfile(request, data) {
   const auth = await requireUser(request);
@@ -762,6 +898,8 @@ export default async function handler(request) {
       if (method === "POST" && path === "/api/users") return await createUser(request, data);
       const userStatus = path.match(/^\/api\/users\/([^/]+)\/(deactivate|restore)$/);
       if (method === "POST" && userStatus) return await setUserActive(request, decodeURIComponent(userStatus[1]), userStatus[2] === "restore");
+      const userBalance = path.match(/^\/api\/users\/([^/]+)\/leave-balance$/);
+      if (method === "PATCH" && userBalance) return await setUserLeaveBalance(request, decodeURIComponent(userBalance[1]), data);
       const userUpdate = path.match(/^\/api\/users\/([^/]+)$/);
       if (method === "PATCH" && userUpdate) return await updateUser(request, decodeURIComponent(userUpdate[1]), data);
     }
