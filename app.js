@@ -9,6 +9,7 @@
   let currentUser = null;
   let currentUserId = '';
   let page = 'dashboard';
+  const pageHistory = [];
   let requestFilter = 'all';
   let historyYear = 'all';
   let calendarMonth = new Date().getMonth();
@@ -22,6 +23,13 @@
   let maxAttachmentMb = 10;
   const user = () => currentUser;
   const isAdmin = () => user()?.role === 'admin';
+  function navigateTo(next) {
+    if (!next || next === page) return;
+    pageHistory.push(page);
+    if (pageHistory.length > 30) pageHistory.shift();
+    page = next;
+    render();
+  }
   const displayName = id => state.users.find(u => u.id === id)?.name || 'Përdorues i panjohur';
   const initials = name => String(name || '?').trim().split(/\s+/).slice(0, 2).map(s => s[0]?.toUpperCase()).join('') || '?';
   async function api(path, options = {}) {
@@ -75,7 +83,7 @@
     const items = isAdmin() ? navAdmin : navWorker;
     if (!items.some(i => i[0] === page)) page = 'dashboard';
     $('#navigation').innerHTML = items.map(([key, icon, label, count]) => `<button class="nav-item ${page === key ? 'active' : ''}" data-page="${key}"><span class="nav-icon">${icon}</span>${label}${count ? `<span class="nav-count">${count}</span>` : ''}</button>`).join('');
-    $$('#navigation .nav-item').forEach(b => b.addEventListener('click', () => { page = b.dataset.page; closeMobileMenu(); render(); }));
+    $$('#navigation .nav-item').forEach(b => b.addEventListener('click', () => { navigateTo(b.dataset.page); closeMobileMenu(); }));
   }
   function closeMobileMenu() {
     document.body.classList.remove('menu-open');
@@ -174,7 +182,7 @@
     $('#page').innerHTML = (map[page] || dashboard)();
     const openRequest = () => { editingRequestId=null; editingApprovedRequest=false; $('#formError').textContent=''; const form=$('#requestForm'); form.reset(); const today=ymd(new Date()); form.elements.start.min=today; form.elements.end.min=today; $('#requestDialog h2').textContent='Kërko pushim'; form.querySelector('[type="submit"]').textContent='Dërgo kërkesën →'; const attachment=form.elements.attachment?.closest('label'); if(attachment)attachment.hidden=false; $('#requestDialog').showModal(); };
     $('#newRequest')?.addEventListener('click',openRequest);
-    $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.filter)requestFilter=b.dataset.filter;page=b.dataset.goto;render();}));
+    $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.filter)requestFilter=b.dataset.filter;if(b.dataset.goto===page)render();else navigateTo(b.dataset.goto);}));
     $$('[data-filter]').forEach(b=>b.addEventListener('click',()=>{requestFilter=b.dataset.filter;render();}));
     $$('[data-decision]').forEach(b=>b.addEventListener('click',()=>openDecision(b.dataset.id,b.dataset.decision)));
     $$('[data-change-decision]').forEach(b=>b.addEventListener('click',()=>openDecision(b.dataset.id,b.dataset.changeDecision,true)));
@@ -208,7 +216,9 @@
     for(const avatar of [$('#sidebarAvatar'),$('#topAvatar')]){avatar.textContent='';if(avatarUrl){const img=document.createElement('img');img.src=avatarUrl;img.alt='';img.className='avatar-photo';img.onerror=()=>{avatar.textContent=initials(u.name);};avatar.append(img);}else avatar.textContent=initials(u.name);}
     $('#topName').textContent=u.name;
     const accountCount=$('#accountCount'); if(accountCount&&isAdmin()) accountCount.textContent=`${state.users.length} llogari në sistem`;
-    $('#bell').onclick=()=>{page='notifications';render();};
+    $('#bell').onclick=()=>navigateTo('notifications');
+    const backButton=$('#backButton');
+    if(backButton){backButton.disabled=pageHistory.length===0;backButton.onclick=()=>{if(!pageHistory.length)return;page=pageHistory.pop();render();};}
     $('#accountMenuToggle').onclick=()=>{const menu=$('#accountMenu'),open=menu.hidden;menu.hidden=!open;$('#accountMenuToggle').setAttribute('aria-expanded',String(open));};
     const openProfileInfo=()=>{const form=$('#accountSettingsForm');form.elements.name.value=u.name;form.elements.photo.value='';form.elements.currentPassword.value='';form.elements.newPassword.value='';form.elements.confirmPassword.value='';$('#settingsError').textContent='';$('#passwordError').textContent='';$('#accountMenu').hidden=true;$('#accountMenuToggle').setAttribute('aria-expanded','false');$('#accountSettingsDialog').showModal();};
     $('#openSettings').onclick=openProfileInfo;
