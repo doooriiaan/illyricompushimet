@@ -537,7 +537,7 @@ class AppHandler(BaseHTTPRequestHandler):
         if not path.is_file() or path.parent != ROOT:
             self.send_error(404)
             return
-        content_type = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}.get(path.suffix, "application/octet-stream")
+        content_type = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png"}.get(path.suffix, "application/octet-stream")
         body = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -625,7 +625,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if u["must_change_password"]:
                 self.send_response(303); self.send_header("Location", "/change-password.html"); self.end_headers(); return
             self.send_file("worker.html"); return
-        if path in ("/app.js", "/styles.css", "/i18n.js"):
+        if path in ("/app.js", "/styles.css", "/i18n.js", "/illyricom-logo.png"):
             self.send_file(path.lstrip("/")); return
         if path == "/api/status":
             with connect() as con:

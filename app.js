@@ -108,8 +108,28 @@
   function requestButton(label = 'Kërko pushim') { return `<button class="button button-gold" id="newRequest"><span style="font-size:16px">＋</span>${label}</button>`; }
   function statCard(label, value, caption, icon, highlight = false, destination = null) {
     const tag = destination ? 'button' : 'div';
-    const attrs = destination ? `type="button" data-goto="${destination.page}"${destination.filter ? ` data-filter="${destination.filter}"` : ''}` : '';
+    const attrs = destination ? `type="button" data-stat-dialog="${destination.dialog}"` : '';
     return `<${tag} class="stat-card ${highlight ? 'highlight' : ''}${destination ? ' stat-card-action' : ''}" ${attrs}><div class="stat-head">${label}<span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-caption">${caption}</div></${tag}>`;
+  }
+  function openStatDialog(kind) {
+    const dialog=$('#statDialog'), title=$('#statDialogTitle'), body=$('#statDialogBody');
+    if(!dialog||!title||!body)return;
+    const requests={
+      pending: state.requests.filter(r=>r.status==='pending'||r.change?.status==='pending').sort((a,b)=>b.createdAt.localeCompare(a.createdAt)),
+      approved: state.requests.filter(r=>r.status==='approved').sort((a,b)=>b.start.localeCompare(a.start)),
+      declined: state.requests.filter(r=>r.status==='declined').sort((a,b)=>b.start.localeCompare(a.start))
+    };
+    const headings={pending:'Kërkesat në pritje',approved:'Pushimet e miratuara',declined:'Pushimet e refuzuara',team:'Punëtorët aktivë'};
+    title.textContent=headings[kind]||'Detajet';
+    if(kind==='team'){
+      const employees=state.users.filter(u=>u.role==='employee'&&u.active);
+      body.innerHTML=employees.length?`<div class="stat-account-list">${employees.map(e=>`<div class="stat-account-row"><span class="person-avatar">${esc(initials(e.name))}</span><b class="person-name">${esc(e.name)}</b><code>${esc(e.username)}</code><span class="role-pill employee-role">Punëtor</span></div>`).join('')}</div>`:emptyState('Nuk ka punëtorë aktivë','Punëtorët aktivë do të shfaqen këtu.');
+    }else{
+      const rows=requests[kind]||[];
+      body.innerHTML=rows.length?requestTable(rows,{decisions:false}):emptyState('Nuk ka kërkesa këtu','Kërkesat do të shfaqen këtu sapo të krijohen.');
+    }
+    dialog.showModal();
+    window.IllyriComI18n?.apply(dialog);
   }
   function dashboard() {
     const mine = owned(); const pending = mine.filter(r => r.status === 'pending' || r.change?.status === 'pending').length;
@@ -119,7 +139,7 @@
       const waiting = all.filter(r => r.status === 'pending' || r.change?.status === 'pending');
       const accepted = all.filter(r => r.status === 'approved' && r.start.startsWith(String(currentYear)));
       return `${pageHeader('PANELI I ADMINISTRATORIT', 'Mirë se u ktheve, ' + esc(user().name), 'Përcille aktivitetin e ekipit dhe menaxho kërkesat për pushim.', requestButton())}
-        <div class="stats-grid">${statCard('KËRKESA NË PRITJE', waiting.length, 'Kërkojnë shqyrtim', '◷', true, {page:'inbox',filter:'pending'})}${statCard('KËRKESA TË MIRATUARA', all.filter(r => r.status === 'approved').length, 'Gjithsej në arkiv', '✓', false, {page:'inbox',filter:'approved'})}${statCard('KËRKESA TË REFUZUARA', all.filter(r => r.status === 'declined').length, 'Gjithsej në arkiv', '×', false, {page:'inbox',filter:'declined'})}${statCard('ANËTARËT E EKIPIT', state.users.filter(u => u.role === 'employee' && u.active).length, 'Punëtorë aktivë', '♧', false, {page:'team'})}</div>
+        <div class="stats-grid">${statCard('KËRKESA NË PRITJE', waiting.length, 'Kërkojnë shqyrtim', '◷', true, {dialog:'pending'})}${statCard('KËRKESA TË MIRATUARA', all.filter(r => r.status === 'approved').length, 'Gjithsej në arkiv', '✓', false, {dialog:'approved'})}${statCard('KËRKESA TË REFUZUARA', all.filter(r => r.status === 'declined').length, 'Gjithsej në arkiv', '×', false, {dialog:'declined'})}${statCard('ANËTARËT E EKIPIT', state.users.filter(u => u.role === 'employee' && u.active).length, 'Punëtorë aktivë', '♧', false, {dialog:'team'})}</div>
         <div class="dashboard-grid"><section class="panel"><div class="panel-head"><div><div class="panel-title">Kërkesat e fundit</div><div class="panel-subtitle">${waiting.length} kërkesa presin përgjigje</div></div><button class="text-button" data-goto="inbox">Hap inboxin →</button></div>${requestTable([...waiting].sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,5), { decisions: true, compact: true })}</section><section class="panel"><div class="panel-head"><div><div class="panel-title">Aktiviteti i fundit</div><div class="panel-subtitle">Ndryshimet nga administratorët</div></div><button class="text-button" data-goto="activity">Shiko të gjitha →</button></div>${activityMarkup(state.audit, 5)}</section></div>
         <section class="panel" style="margin-top:17px"><div class="panel-head"><div><div class="panel-title">Pushimet e ekipit këtë vit</div><div class="panel-subtitle">${accepted.length} kërkesa të miratuara në ${currentYear}</div></div><button class="text-button" data-goto="calendar">Hap kalendarin →</button></div>${requestTable(accepted.sort((a,b)=>a.start.localeCompare(b.start)).slice(0,5), { compact: true })}</section>`;
     }
@@ -183,6 +203,7 @@
     const openRequest = () => { editingRequestId=null; editingApprovedRequest=false; $('#formError').textContent=''; const form=$('#requestForm'); form.reset(); const today=ymd(new Date()); form.elements.start.min=today; form.elements.end.min=today; $('#requestDialog h2').textContent='Kërko pushim'; form.querySelector('[type="submit"]').textContent='Dërgo kërkesën →'; const attachment=form.elements.attachment?.closest('label'); if(attachment)attachment.hidden=false; $('#requestDialog').showModal(); };
     $('#newRequest')?.addEventListener('click',openRequest);
     $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.filter)requestFilter=b.dataset.filter;if(b.dataset.goto===page)render();else navigateTo(b.dataset.goto);}));
+    $$('[data-stat-dialog]').forEach(b=>b.addEventListener('click',()=>openStatDialog(b.dataset.statDialog)));
     $$('[data-filter]').forEach(b=>b.addEventListener('click',()=>{requestFilter=b.dataset.filter;render();}));
     $$('[data-decision]').forEach(b=>b.addEventListener('click',()=>openDecision(b.dataset.id,b.dataset.decision)));
     $$('[data-change-decision]').forEach(b=>b.addEventListener('click',()=>openDecision(b.dataset.id,b.dataset.changeDecision,true)));
@@ -219,6 +240,7 @@
     $('#bell').onclick=()=>navigateTo('notifications');
     const backButton=$('#backButton');
     if(backButton){backButton.disabled=pageHistory.length===0;backButton.onclick=()=>{if(!pageHistory.length)return;page=pageHistory.pop();render();};}
+    const closeStatDialog=$('#closeStatDialog');if(closeStatDialog)closeStatDialog.onclick=()=>$('#statDialog')?.close();
     $('#accountMenuToggle').onclick=()=>{const menu=$('#accountMenu'),open=menu.hidden;menu.hidden=!open;$('#accountMenuToggle').setAttribute('aria-expanded',String(open));};
     const openProfileInfo=()=>{const form=$('#accountSettingsForm');form.elements.name.value=u.name;form.elements.photo.value='';form.elements.currentPassword.value='';form.elements.newPassword.value='';form.elements.confirmPassword.value='';$('#settingsError').textContent='';$('#passwordError').textContent='';$('#accountMenu').hidden=true;$('#accountMenuToggle').setAttribute('aria-expanded','false');$('#accountSettingsDialog').showModal();};
     $('#openSettings').onclick=openProfileInfo;
