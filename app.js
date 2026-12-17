@@ -98,7 +98,11 @@
   }
   function pageHeader(kicker, title, subtitle, action = '') { return `<div class="page-title-row"><div><div class="eyebrow">${kicker}</div><h1>${title}</h1><p class="page-subtitle">${subtitle}</p></div>${action}</div>`; }
   function requestButton(label = 'Kërko pushim') { return `<button class="button button-gold" id="newRequest"><span style="font-size:16px">＋</span>${label}</button>`; }
-  function statCard(label, value, caption, icon, highlight = false) { return `<div class="stat-card ${highlight ? 'highlight' : ''}"><div class="stat-head">${label}<span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-caption">${caption}</div></div>`; }
+  function statCard(label, value, caption, icon, highlight = false, destination = null) {
+    const tag = destination ? 'button' : 'div';
+    const attrs = destination ? `type="button" data-goto="${destination.page}"${destination.filter ? ` data-filter="${destination.filter}"` : ''}` : '';
+    return `<${tag} class="stat-card ${highlight ? 'highlight' : ''}${destination ? ' stat-card-action' : ''}" ${attrs}><div class="stat-head">${label}<span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-caption">${caption}</div></${tag}>`;
+  }
   function dashboard() {
     const mine = owned(); const pending = mine.filter(r => r.status === 'pending' || r.change?.status === 'pending').length;
     const approved = mine.filter(r => r.status === 'approved');
@@ -107,7 +111,7 @@
       const waiting = all.filter(r => r.status === 'pending' || r.change?.status === 'pending');
       const accepted = all.filter(r => r.status === 'approved' && r.start.startsWith(String(currentYear)));
       return `${pageHeader('PANELI I ADMINISTRATORIT', 'Mirë se u ktheve, ' + esc(user().name), 'Përcille aktivitetin e ekipit dhe menaxho kërkesat për pushim.', requestButton())}
-        <div class="stats-grid">${statCard('KËRKESA NË PRITJE', waiting.length, 'Kërkojnë shqyrtim', '◷', true)}${statCard('KËRKESA TË MIRATUARA', all.filter(r => r.status === 'approved').length, 'Gjithsej në arkiv', '✓')}${statCard('KËRKESA TË REFUZUARA', all.filter(r => r.status === 'declined').length, 'Gjithsej në arkiv', '×')}${statCard('ANËTARËT E EKIPIT', state.users.filter(u => u.role === 'employee' && u.active).length, 'Punëtorë aktivë', '♧')}</div>
+        <div class="stats-grid">${statCard('KËRKESA NË PRITJE', waiting.length, 'Kërkojnë shqyrtim', '◷', true, {page:'inbox',filter:'pending'})}${statCard('KËRKESA TË MIRATUARA', all.filter(r => r.status === 'approved').length, 'Gjithsej në arkiv', '✓', false, {page:'inbox',filter:'approved'})}${statCard('KËRKESA TË REFUZUARA', all.filter(r => r.status === 'declined').length, 'Gjithsej në arkiv', '×', false, {page:'inbox',filter:'declined'})}${statCard('ANËTARËT E EKIPIT', state.users.filter(u => u.role === 'employee' && u.active).length, 'Punëtorë aktivë', '♧', false, {page:'team'})}</div>
         <div class="dashboard-grid"><section class="panel"><div class="panel-head"><div><div class="panel-title">Kërkesat e fundit</div><div class="panel-subtitle">${waiting.length} kërkesa presin përgjigje</div></div><button class="text-button" data-goto="inbox">Hap inboxin →</button></div>${requestTable([...waiting].sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,5), { decisions: true, compact: true })}</section><section class="panel"><div class="panel-head"><div><div class="panel-title">Aktiviteti i fundit</div><div class="panel-subtitle">Ndryshimet nga administratorët</div></div><button class="text-button" data-goto="activity">Shiko të gjitha →</button></div>${activityMarkup(state.audit, 5)}</section></div>
         <section class="panel" style="margin-top:17px"><div class="panel-head"><div><div class="panel-title">Pushimet e ekipit këtë vit</div><div class="panel-subtitle">${accepted.length} kërkesa të miratuara në ${currentYear}</div></div><button class="text-button" data-goto="calendar">Hap kalendarin →</button></div>${requestTable(accepted.sort((a,b)=>a.start.localeCompare(b.start)).slice(0,5), { compact: true })}</section>`;
     }
@@ -170,7 +174,7 @@
     $('#page').innerHTML = (map[page] || dashboard)();
     const openRequest = () => { editingRequestId=null; editingApprovedRequest=false; $('#formError').textContent=''; const form=$('#requestForm'); form.reset(); const today=ymd(new Date()); form.elements.start.min=today; form.elements.end.min=today; $('#requestDialog h2').textContent='Kërko pushim'; form.querySelector('[type="submit"]').textContent='Dërgo kërkesën →'; const attachment=form.elements.attachment?.closest('label'); if(attachment)attachment.hidden=false; $('#requestDialog').showModal(); };
     $('#newRequest')?.addEventListener('click',openRequest);
-    $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>{page=b.dataset.goto;render();}));
+    $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.filter)requestFilter=b.dataset.filter;page=b.dataset.goto;render();}));
     $$('[data-filter]').forEach(b=>b.addEventListener('click',()=>{requestFilter=b.dataset.filter;render();}));
     $$('[data-decision]').forEach(b=>b.addEventListener('click',()=>openDecision(b.dataset.id,b.dataset.decision)));
     $$('[data-change-decision]').forEach(b=>b.addEventListener('click',()=>openDecision(b.dataset.id,b.dataset.changeDecision,true)));
