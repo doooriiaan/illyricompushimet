@@ -10,7 +10,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
 from http.cookies import SimpleCookie
@@ -80,6 +80,10 @@ WORKERS = [
     ("e11", "hajdin-e11", "Hajdin Veliqi"), ("e12", "altrim-e12", "Altrim Havolli"),
     ("e13", "ardit-kuci", "Ardit Kuci"),
 ]
+INITIAL_LEAVE_BALANCES_2026 = {
+    "altrim-e12": 11, "hajdin-e11": 11, "hamdi": 6, "ernis": 11, "rinesa": 7, "fion": 7,
+    "adhurim": 7, "orgesa-e07": 5, "dion": 7, "dorian": 7, "rinor": 5, "triumf": 6, "ardit-kuci": 0,
+}
 PBKDF2_ROUNDS = 310_000
 ATTACHMENT_TYPES = {
     ".pdf": ("application/pdf", lambda data: data.startswith(b"%PDF-")),
@@ -227,6 +231,66 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def leave_days_by_year(start: str, end: str, half_day_period: str | None = None) -> dict[int, dict[str, float]]:
+    result: dict[int, dict[str, float]] = {}
+    current, last = date.fromisoformat(start), date.fromisoformat(end)
+    while current <= last:
+        if current.weekday() < 5:
+            amount = 0.5 if half_day_period and start == end else 1.0
+            row = result.setdefault(current.year, {"days": 0.0, "carryoverEligibleDays": 0.0})
+            row["days"] += amount
+            if current < date(current.year, 6, 30) or current == date(current.year, 6, 30):
+                row["carryoverEligibleDays"] += amount
+        current += timedelta(days=1)
+    return result
+
+
+def ensure_leave_balance(con, user_id: str, year: int):
+    row = con.execute("SELECT * FROM leave_balances WHERE user_id=? AND year=?", (user_id, year)).fetchone()
+    if row:
+        return row
+    carryover = 0.0
+    if year > 2026:
+        previous = ensure_leave_balance(con, user_id, year - 1)
+        carryover = max(0.0, float(previous["remaining_days"] or 0))
+    expires = f"{year}-06-30" if year > 2026 else None
+    con.execute("INSERT INTO leave_balances(user_id,year,remaining_days,carryover_days,carryover_expires_on,updated_at) VALUES(?,?,0,?,?,?) ON CONFLICT(user_id,year) DO NOTHING",
+                (user_id, year, carryover, expires, now()))
+    return con.execute("SELECT * FROM leave_balances WHERE user_id=? AND year=?", (user_id, year)).fetchone()
+
+
+def seed_employee_balances(con) -> None:
+    stamp = now()
+    for user in con.execute("SELECT id,username FROM users WHERE role='employee'").fetchall():
+        amount = INITIAL_LEAVE_BALANCES_2026.get(user["username"], 0)
+        con.execute("INSERT INTO leave_balances(user_id,year,remaining_days,updated_at) VALUES(?,2026,?,?) ON CONFLICT(user_id,year) DO NOTHING",
+                    (user["id"], amount, stamp))
+
+
+def take_leave_balance_days(con, user_id: str, year: int, days: float, eligible_days: float = 0.0) -> tuple[float, float]:
+    if days <= 0:
+        return 0.0, 0.0
+    row = ensure_leave_balance(con, user_id, year)
+    can_use_carryover = bool(row["carryover_expires_on"] and date.today().isoformat() <= row["carryover_expires_on"])
+    carryover_used = min(max(0.0, float(row["carryover_days"] or 0)), min(days, eligible_days)) if can_use_carryover else 0.0
+    regular_used = days - carryover_used
+    con.execute("UPDATE leave_balances SET remaining_days=remaining_days-?,carryover_days=carryover_days-?,updated_at=? WHERE user_id=? AND year=?",
+                (regular_used, carryover_used, now(), user_id, year))
+    return regular_used, carryover_used
+
+
+def record_leave_balance_usage(con, request_row) -> None:
+    owner = con.execute("SELECT role FROM users WHERE id=?", (request_row["user_id"],)).fetchone()
+    if not owner or owner["role"] != "employee":
+        return
+    by_year = leave_days_by_year(request_row["start_date"], request_row["end_date"], request_row["half_day_period"])
+    for year, usage in by_year.items():
+        regular, carryover = take_leave_balance_days(con, request_row["user_id"], year, usage["days"], usage["carryoverEligibleDays"])
+        if regular or carryover:
+            con.execute("INSERT INTO leave_balance_deductions(request_id,year,remaining_days,carryover_days) VALUES(?,?,?,?) ON CONFLICT(request_id,year) DO UPDATE SET remaining_days=excluded.remaining_days,carryover_days=excluded.carryover_days",
+                        (request_row["id"], year, regular, carryover))
+
+
 def make_hash(password: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ROUNDS)
@@ -287,7 +351,8 @@ def init_db() -> None:
               id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), type TEXT NOT NULL,
               start_date TEXT NOT NULL, end_date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
               status TEXT NOT NULL CHECK(status IN ('pending','approved','declined')),
-              created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT REFERENCES users(id), admin_comment TEXT NOT NULL DEFAULT ''
+              created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT REFERENCES users(id), admin_comment TEXT NOT NULL DEFAULT '',
+              half_day_period TEXT
             );
             CREATE TABLE IF NOT EXISTS audit_log (
               id BIGSERIAL PRIMARY KEY, actor_id TEXT NOT NULL REFERENCES users(id),
@@ -311,7 +376,26 @@ def init_db() -> None:
               PRIMARY KEY(request_id, mailbox)
             );
             ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password SMALLINT NOT NULL DEFAULT 0;
+            ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS half_day_period TEXT;
+            CREATE TABLE IF NOT EXISTS leave_balances (
+              user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              year INTEGER NOT NULL CHECK(year BETWEEN 2000 AND 2200),
+              remaining_days NUMERIC(7,2) NOT NULL DEFAULT 0,
+              carryover_days NUMERIC(7,2) NOT NULL DEFAULT 0,
+              carryover_expires_on TEXT,
+              updated_at TEXT NOT NULL,
+              updated_by TEXT REFERENCES users(id),
+              PRIMARY KEY(user_id,year)
+            );
+            CREATE TABLE IF NOT EXISTS leave_balance_deductions (
+              request_id TEXT NOT NULL REFERENCES leave_requests(id) ON DELETE CASCADE,
+              year INTEGER NOT NULL CHECK(year BETWEEN 2000 AND 2200),
+              remaining_days NUMERIC(7,2) NOT NULL DEFAULT 0,
+              carryover_days NUMERIC(7,2) NOT NULL DEFAULT 0,
+              PRIMARY KEY(request_id,year)
+            );
             """)
+            seed_employee_balances(con)
         return
     DATA.mkdir(exist_ok=True)
     with connect() as con:
@@ -330,7 +414,8 @@ def init_db() -> None:
           id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), type TEXT NOT NULL,
           start_date TEXT NOT NULL, end_date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
           status TEXT NOT NULL CHECK(status IN ('pending','approved','declined')),
-          created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT REFERENCES users(id), admin_comment TEXT NOT NULL DEFAULT ''
+          created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT REFERENCES users(id), admin_comment TEXT NOT NULL DEFAULT '',
+          half_day_period TEXT
         );
         CREATE TABLE IF NOT EXISTS audit_log (
           id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT NULL REFERENCES users(id),
@@ -353,10 +438,31 @@ def init_db() -> None:
           error_code TEXT NOT NULL DEFAULT '', transaction_id TEXT NOT NULL, updated_at TEXT NOT NULL,
           PRIMARY KEY(request_id, mailbox)
         );
+        CREATE TABLE IF NOT EXISTS leave_balances (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          year INTEGER NOT NULL CHECK(year BETWEEN 2000 AND 2200),
+          remaining_days NUMERIC(7,2) NOT NULL DEFAULT 0,
+          carryover_days NUMERIC(7,2) NOT NULL DEFAULT 0,
+          carryover_expires_on TEXT,
+          updated_at TEXT NOT NULL,
+          updated_by TEXT REFERENCES users(id),
+          PRIMARY KEY(user_id,year)
+        );
+        CREATE TABLE IF NOT EXISTS leave_balance_deductions (
+          request_id TEXT NOT NULL REFERENCES leave_requests(id) ON DELETE CASCADE,
+          year INTEGER NOT NULL CHECK(year BETWEEN 2000 AND 2200),
+          remaining_days NUMERIC(7,2) NOT NULL DEFAULT 0,
+          carryover_days NUMERIC(7,2) NOT NULL DEFAULT 0,
+          PRIMARY KEY(request_id,year)
+        );
         """)
         columns = {row[1] for row in con.execute("PRAGMA table_info(users)")}
         if "must_change_password" not in columns:
             con.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+        leave_columns = {row[1] for row in con.execute("PRAGMA table_info(leave_requests)")}
+        if "half_day_period" not in leave_columns:
+            con.execute("ALTER TABLE leave_requests ADD COLUMN half_day_period TEXT")
+        seed_employee_balances(con)
 
 
 def user_dict(row: sqlite3.Row) -> dict:
@@ -374,6 +480,7 @@ def request_dict(row: sqlite3.Row) -> dict:
         "end": row["end_date"], "note": row["note"], "status": row["status"],
         "createdAt": row["created_at"], "createdBy": row["created_by"],
         "decidedAt": row["decided_at"], "decidedBy": row["decided_by_name"], "adminComment": row["admin_comment"],
+        "halfDayPeriod": row["half_day_period"],
         "attachment": attachment,
         "teamsSynced": row["teams_synced"], "teamsTotal": row["teams_total"], "teamsFailed": row["teams_failed"],
     }
@@ -661,8 +768,16 @@ class AppHandler(BaseHTTPRequestHandler):
                     users = [u]
                     audits = con.execute("""SELECT a.*, actor.display_name AS actor FROM audit_log a
                         JOIN users actor ON actor.id=a.actor_id WHERE a.user_id=? ORDER BY a.at DESC,a.id DESC LIMIT 100""", (u["id"],)).fetchall()
+                balance_user_ids = [x["id"] for x in users if x["role"] == "employee"]
+                if balance_user_ids:
+                    marks = ",".join("?" for _ in balance_user_ids)
+                    balances = con.execute(f"SELECT user_id,year,remaining_days,carryover_days,carryover_expires_on FROM leave_balances WHERE user_id IN ({marks}) ORDER BY year", tuple(balance_user_ids)).fetchall()
+                else:
+                    balances = []
             self.json(200, {"user": user_dict(u), "users": [user_dict(x) for x in users],
-                            "requests": [request_dict(x) for x in requests], "audit": [audit_dict(x) for x in audits], "serverTime": now()})
+                            "requests": [request_dict(x) for x in requests],
+                            "leaveBalances": [{"userId": x["user_id"], "year": int(x["year"]), "remainingDays": float(x["remaining_days"]), "carryoverDays": float(x["carryover_days"]), "carryoverExpiresOn": x["carryover_expires_on"]} for x in balances],
+                            "audit": [audit_dict(x) for x in audits], "serverTime": now()})
             return
         self.send_error(404)
 
@@ -708,7 +823,11 @@ class AppHandler(BaseHTTPRequestHandler):
         try: data = self.read_json()
         except (ValueError, json.JSONDecodeError) as exc: self.fail(400, str(exc)); return
         if path.startswith("/api/users/"):
-            self.update_user(path.rsplit("/", 1)[-1], data); return
+            parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[3] == "leave-balance":
+                self.set_user_leave_balance(parts[2], data); return
+            if len(parts) == 3:
+                self.update_user(parts[2], data); return
         self.send_error(404)
 
     def setup_accounts(self, data: dict) -> None:
@@ -740,6 +859,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 for i, (uid, username, name) in enumerate(WORKERS, start=1):
                     con.execute("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES(?,?,?,?,?,?,?)",
                                 (uid, username, name, "employee", make_hash(worker_passwords[i - 1]), 1, stamp))
+                seed_employee_balances(con)
         self.json(201, {"ok": True, "message": "Konfigurimi u ruajt. Tani mund të kyçesh."})
 
     def login(self, data: dict) -> None:
@@ -785,6 +905,9 @@ class AppHandler(BaseHTTPRequestHandler):
         if not u: return
         start, end = str(data.get("start", "")), str(data.get("end", ""))
         typ, note = str(data.get("type", ""))[:80], str(data.get("note", ""))[:1000]
+        half_day_period = data.get("halfDayPeriod") or None
+        if half_day_period not in (None, "morning", "afternoon") or (half_day_period and start != end):
+            self.fail(400, "Gjysmëdita duhet të jetë vetëm në një datë të vlefshme."); return
         try:
             start_day = datetime.strptime(start, "%Y-%m-%d").date()
             end_day = datetime.strptime(end, "%Y-%m-%d").date()
@@ -800,8 +923,8 @@ class AppHandler(BaseHTTPRequestHandler):
             if overlap:
                 self.fail(409, "Kjo periudhë përputhet me një kërkesë tjetër tënden."); return
             with con:
-                con.execute("""INSERT INTO leave_requests(id,user_id,type,start_date,end_date,note,status,created_at)
-                    VALUES(?,?,?,?,?,?,'pending',?)""", (rid, u["id"], typ, start, end, note, stamp))
+                con.execute("""INSERT INTO leave_requests(id,user_id,type,start_date,end_date,note,status,created_at,half_day_period)
+                    VALUES(?,?,?,?,?,?,'pending',?,?)""", (rid, u["id"], typ, start, end, note, stamp, half_day_period))
                 con.execute("INSERT INTO audit_log(actor_id,action,target,user_id,request_id,at) VALUES(?,?,?,?,?,?)",
                             (u["id"], "kërkoi", typ, u["id"], rid, stamp))
         self.json(201, {"ok": True, "id": rid})
@@ -924,6 +1047,8 @@ class AppHandler(BaseHTTPRequestHandler):
                                       (decision, stamp, u["id"], comment, rid))
                 if updated.rowcount != 1:
                     self.fail(409, "Kjo kërkesë është shqyrtuar tashmë."); return
+                if decision == "approved":
+                    record_leave_balance_usage(con, req)
                 con.execute("INSERT INTO audit_log(actor_id,action,target,user_id,request_id,detail,at) VALUES(?,?,?,?,?,?,?)",
                             (u["id"], verb, req["type"], req["user_id"], rid, comment, stamp))
         teams_sync = sync_teams_calendar(rid, u["id"]) if decision == "approved" else None
@@ -964,6 +1089,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 with con:
                     con.execute("INSERT INTO users(id,username,display_name,role,password_hash,must_change_password,created_at) VALUES(?,?,?,'employee',?,1,?)",
                                 (uid, username, name, make_hash(initial_worker_password(number)), stamp))
+                    ensure_leave_balance(con, uid, datetime.now(timezone.utc).year)
                     con.execute("INSERT INTO audit_log(actor_id,action,target,user_id,at) VALUES(?,?,?,?,?)",
                                 (admin["id"], "shtoi punëtorin", name, uid, stamp))
             except (sqlite3.IntegrityError, psycopg.IntegrityError):
@@ -987,6 +1113,37 @@ class AppHandler(BaseHTTPRequestHandler):
                     con.execute("UPDATE users SET display_name=? WHERE id=?", (name, uid))
                     con.execute("INSERT INTO audit_log(actor_id,action,target,user_id,detail,at) VALUES(?,?,?,?,?,?)",
                                 (admin["id"], "ndryshoi emrin e punëtorit", name, uid, f"nga {target['display_name']} në {name}", stamp))
+        self.json(200, {"ok": True})
+
+    def set_user_leave_balance(self, uid: str, data: dict) -> None:
+        admin = self.require_user(("admin",))
+        if not admin: return
+        try:
+            days = float(data.get("days"))
+            year = int(data.get("year", datetime.now(timezone.utc).year))
+        except (TypeError, ValueError):
+            self.fail(400, "Vendos numër të vlefshëm të ditëve."); return
+        current_year = datetime.now(timezone.utc).year
+        if year < current_year or year > current_year + 1:
+            self.fail(400, "Zgjidh vitin aktual ose vitin vijues."); return
+        if days < 0 or days > 365 or round(days * 2) != days * 2:
+            self.fail(400, "Bilanci duhet të jetë nga 0 deri në 365, me hapa prej gjysmë dite."); return
+        with connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            target = con.execute("SELECT * FROM users WHERE id=? AND role='employee'", (uid,)).fetchone()
+            if not target:
+                self.fail(404, "Punëtori nuk u gjet."); return
+            row = ensure_leave_balance(con, uid, year)
+            active_carry = float(row["carryover_days"] or 0) if row["carryover_expires_on"] and date.today().isoformat() <= row["carryover_expires_on"] else 0.0
+            next_carry = min(active_carry, days)
+            next_remaining = days - next_carry
+            stamp = now()
+            with con:
+                con.execute("UPDATE leave_balances SET remaining_days=?,carryover_days=?,updated_at=?,updated_by=? WHERE user_id=? AND year=?",
+                            (next_remaining, next_carry, stamp, admin["id"], uid, year))
+                con.execute("INSERT INTO audit_log(actor_id,action,target,user_id,detail,at) VALUES(?,?,?,?,?,?)",
+                            (admin["id"], "ndryshoi bilancin e pushimeve", target["display_name"], uid,
+                             f"{year}: {float(row['remaining_days']) + active_carry:g} → {days:g} ditë", stamp))
         self.json(200, {"ok": True})
 
     def set_user_active(self, uid: str, active: bool) -> None:
