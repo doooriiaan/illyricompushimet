@@ -345,15 +345,17 @@
     ["Qasja u rikthye.", "Access was restored.", "Der Zugriff wurde wiederhergestellt."], ["Qasja u hoq; historiku u ruajt.", "Access was removed; history was retained.", "Der Zugriff wurde entfernt; der Verlauf blieb erhalten."],
     ["Fotografia u ruajt privatisht.", "The photo was stored privately.", "Das Foto wurde privat gespeichert."],
     ["Pushimi u sinkronizua në kalendarët e Teams.", "The leave was synced to Teams calendars.", "Der Urlaub wurde mit den Teams-Kalendern synchronisiert."],
+    ["Gjuha", "Language", "Sprache"],
   ];
   const langKey = "illyricom-language";
-  let language = localStorage.getItem(langKey) === "de" ? "de" : "en";
+  const savedLanguage = localStorage.getItem(langKey);
+  let language = ["sq", "en", "de"].includes(savedLanguage) ? savedLanguage : "en";
   const sources = entries.flatMap(([sq, en, de]) => [[sq, en, de], [en, en, de], [de, en, de]]).sort((a,b) => Math.max(b[0].length,b[1].length,b[2].length) - Math.max(a[0].length,a[1].length,a[2].length));
   const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   function translate(value) {
     let result = String(value ?? "");
     for (const [sq,en,de] of sources) {
-      const target = language === "de" ? de : en;
+      const target = language === "sq" ? sq : language === "de" ? de : en;
       for (const source of [sq,en,de]) if (source && source !== target && result.includes(source)) {
         const pattern = new RegExp(`(^|[^\\p{L}])${escapeRegex(source)}(?=$|[^\\p{L}])`, "gu");
         result = result.replace(pattern, `$1${target}`);
@@ -367,7 +369,7 @@
     let node;
     while ((node = walker.nextNode())) {
       const parent = node.parentElement;
-      if (!parent || parent.closest("script,style,textarea")) continue;
+      if (!parent || parent.closest("script,style,textarea,#languageSelect")) continue;
       const translated = translate(node.nodeValue);
       if (translated !== node.nodeValue) node.nodeValue = translated;
     }
@@ -380,20 +382,21 @@
     document.querySelectorAll("#languageSelect").forEach(select => { if (select.value !== language) select.value = language; });
   }
   function setLanguage(next) {
-    language = next === "de" ? "de" : "en";
+    language = ["sq", "en", "de"].includes(next) ? next : "en";
     localStorage.setItem(langKey, language);
     apply();
     window.dispatchEvent(new CustomEvent("illyricom-language-change", { detail: { language } }));
   }
-  window.IllyriComI18n = { get language(){return language;}, get locale(){return language === "de" ? "de-DE" : "en-US";}, translate, apply, setLanguage };
+  window.IllyriComI18n = { get language(){return language;}, get locale(){return language === "de" ? "de-DE" : language === "sq" ? "sq-AL" : "en-US";}, translate, apply, setLanguage };
   document.addEventListener("change", event => { if (event.target?.id === "languageSelect") setLanguage(event.target.value); });
   apply();
   new MutationObserver(records => {
     for (const record of records) {
       if (record.type === "characterData") {
+        if (record.target.parentElement?.closest("#languageSelect")) continue;
         const translated = translate(record.target.nodeValue);
         if (translated !== record.target.nodeValue) record.target.nodeValue = translated;
-      } else for (const node of record.addedNodes) if (node.nodeType === Node.ELEMENT_NODE) apply(node); else if (node.nodeType === Node.TEXT_NODE && node.parentElement && !node.parentElement.closest("script,style,textarea")) node.nodeValue = translate(node.nodeValue);
+      } else for (const node of record.addedNodes) if (node.nodeType === Node.ELEMENT_NODE) apply(node); else if (node.nodeType === Node.TEXT_NODE && node.parentElement && !node.parentElement.closest("script,style,textarea,#languageSelect")) node.nodeValue = translate(node.nodeValue);
     }
   }).observe(document.documentElement, {subtree:true, childList:true, characterData:true});
 })();
