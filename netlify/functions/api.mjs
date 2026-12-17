@@ -337,7 +337,7 @@ async function login(data) {
   const password = data.password;
   const [user] = await query("SELECT * FROM users WHERE username=$1 AND active=TRUE", [username]);
   if (!user || typeof password !== "string" || !verifyHash(password, user.password_hash)) return fail(401, "Emri i përdoruesit ose fjalëkalimi nuk është i saktë.");
-  if (!["admin", "employee"].includes(data.portal) || user.role !== data.portal) return fail(403, "Kjo llogari nuk ka qasje në portalin e zgjedhur.");
+  // The account role determines the destination portal; clients do not choose a role.
   const token = randomBytes(32).toString("base64url"), created = now(), expires = Math.floor(Date.now() / 1000) + SESSION_TTL;
   await tx(async client => {
     await client.query("INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES($1,$2,$3,$4)", [sha256(token), user.id, expires, created]);

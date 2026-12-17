@@ -610,7 +610,7 @@ class AppHandler(BaseHTTPRequestHandler):
         if path == "/admin.html":
             u = self.current_user()
             if not u:
-                self.send_response(303); self.send_header("Location", "/?portal=admin"); self.end_headers(); return
+                self.send_response(303); self.send_header("Location", "/"); self.end_headers(); return
             if u["role"] != "admin":
                 self.send_response(303); self.send_header("Location", "/worker.html"); self.end_headers(); return
             if u["must_change_password"]:
@@ -619,13 +619,13 @@ class AppHandler(BaseHTTPRequestHandler):
         if path == "/worker.html":
             u = self.current_user()
             if not u:
-                self.send_response(303); self.send_header("Location", "/?portal=worker"); self.end_headers(); return
+                self.send_response(303); self.send_header("Location", "/"); self.end_headers(); return
             if u["role"] != "employee":
                 self.send_response(303); self.send_header("Location", "/admin.html"); self.end_headers(); return
             if u["must_change_password"]:
                 self.send_response(303); self.send_header("Location", "/change-password.html"); self.end_headers(); return
             self.send_file("worker.html"); return
-        if path in ("/app.js", "/styles.css"):
+        if path in ("/app.js", "/styles.css", "/i18n.js"):
             self.send_file(path.lstrip("/")); return
         if path == "/api/status":
             with connect() as con:
@@ -745,13 +745,10 @@ class AppHandler(BaseHTTPRequestHandler):
     def login(self, data: dict) -> None:
         username = str(data.get("username", "")).strip().lower()
         password = data.get("password", "")
-        role = data.get("portal")
         with connect() as con:
             u = con.execute("SELECT * FROM users WHERE username=? AND active=1", (username,)).fetchone()
         if not u or not isinstance(password, str) or not verify_hash(password, u["password_hash"]):
             self.fail(401, "Emri i përdoruesit ose fjalëkalimi nuk është i saktë."); return
-        if role not in ("admin", "employee") or u["role"] != role:
-            self.fail(403, "Kjo llogari nuk ka qasje në portalin e zgjedhur."); return
         token = secrets.token_urlsafe(32)
         expires = int(time.time()) + SESSION_TTL
         with connect() as con:

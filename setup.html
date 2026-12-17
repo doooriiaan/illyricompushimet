@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="sq">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -10,6 +10,7 @@
   </style>
 </head>
 <body>
+  <div class="language-dock"><label class="visually-hidden" for="languageSelect">Language</label><select class="language-select" id="languageSelect" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option></select></div>
   <main class="setup-wrap">
     <a class="brand" href="/"><span class="brand-mark"><i></i><i></i><i></i></span><span class="brand-copy"><b>ILLYRICOM</b><small>MENAXHIMI I PUSHIMEVE</small></span></a>
     <header class="setup-head"><div class="eyebrow">HAPI I PARË · KONFIGURIMI I LLOGARIVE</div><h1>Krijo hyrjet e ekipit</h1><p class="page-subtitle">Vendos fjalëkalim për secilin llogari. Konfigurimi hapet vetëm një herë.</p></header>
@@ -20,6 +21,7 @@
       <div class="setup-card setup-actions"><span class="setup-help">Fjalëkalimet duhet të kenë të paktën 10 karaktere. Çdo përdorues duhet ta ndërrojë fjalëkalimin në hyrjen e parë.</span><div><div class="setup-error" id="setupError"></div><button class="button button-gold" type="submit">Ruaj llogaritë <span>→</span></button></div></div>
     </form>
   </main>
+  <script src="i18n.js"></script>
   <script>
     const admins=[['arditi','Arditi'],['orgesa','Orgesa'],['altrim','Altrim'],['hajdin','Hajdin']];
     const workers=[['dorian','Dorian Krasniqi'],['triumf','Triumf Kurti'],['dion','Dion Bogaj'],['adhurim','Adhurim Gashi'],['fion','Fion Islami'],['rinor','Rinor Halili'],['orgesa-e07','Orgesa Berisha'],['rinesa','Rinesa Ibishi'],['hamdi','Hamdi Rexha'],['ernis','Ernis Kasumi'],['hajdin-e11','Hajdin Veliqi'],['altrim-e12','Altrim Havolli'],['ardit-kuci','Ardit Kuci']];
